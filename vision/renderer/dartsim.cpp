@@ -659,9 +659,9 @@ void setupBoard(Rng& g, Scene& s) {
   s.wall = grey ? V3(g.logu(0.03f, 0.9f)) * 1.f : hsv(g.u(), g.u(0.1f, 0.8f), g.u(0.05f, 0.9f)); s.wall = jitter(g, s.wall, 0.08f); s.wall2 = g.p(0.5f) ? s.wall * g.u(0.4f, 1.5f) : hsv(g.u(), g.u(0, 0.7f), g.u(0.05f, 0.9f));
 }
 
-void throwDarts(Rng& g, Scene& s, int count, float junk) {
+void throwDarts(Rng& g, Scene& s, int count, float junk, float group) {
   bool same = g.p(0.75f); DartStyle st = randomStyle(g, junk);
-  float pb = g.n(9, 8), yb = g.n(0, 7); bool cluster = g.p(0.5f);
+  float pb = g.n(9, 8), yb = g.n(0, 7); bool cluster = group > 0 || g.p(0.5f);
   float aimR = 0, aimA = 0;
   auto aim = [&]() {
     float q = g.u();
@@ -670,7 +670,7 @@ void throwDarts(Rng& g, Scene& s, int count, float junk) {
     else if (q < 0.6f) { aimR = 0; aimA = 0; }
     else { aimR = std::sqrt(g.u()) * 172; aimA = g.u(0, 2 * PI); }
   };
-  aim(); float spread = g.logu(4, 45);
+  aim(); float spread = group > 0 ? g.logu(2.5f, group) : g.logu(4, 45);
   for (int i = 0; i < count; i++) {
     V3 tip;
     for (int k = 0; k < 40; k++) {
@@ -716,27 +716,58 @@ struct DsConfig {
   int32_t spp;
   float hand_prob;
   int32_t size_cap;   // 0: no cap on image size
+  float group;        // > 0: darts land in one tight group with at most this spread in mm
 };
 
 struct DsLabels {
   int32_t w, h, n;
   float H[9];           // board mm -> pixels
-  float tips[8 * 4];    // x mm, y mm, visible fraction, spare
+  float tips[8 * 4];    // x mm, y mm, visible fraction of the front 55 mm, visible fraction of the whole dart
   float junk, tilt, hand;
 };
 
-// Returns 0 on success. rgb must hold 1024*1024*3 bytes.
-int ds_render(uint64_t seed, const DsConfig* cfg, const uint8_t* tex, int texN, uint8_t* rgb, DsLabels* lab) {
-  Rng g(seed); Scene s;
+// Rebuild the scene for a seed. Every random draw happens here, in a fixed order.
+static bool buildScene(Rng& g, Scene& s, const DsConfig* cfg, const uint8_t* tex, int texN, float& junk) {
   setupBoard(g, s); s.tex = tex; s.texN = texN;
   hangLight(g, s); roomClutter(g, s);
-  float junk = cfg->junk >= 0 ? cfg->junk : (g.p(0.55f) ? g.u(0, 0.2f) : g.u(0.2f, 1.f));
+  junk = cfg->junk >= 0 ? cfg->junk : (g.p(0.55f) ? g.u(0, 0.2f) : g.u(0.2f, 1.f));
   static const float cdf[8] = {0.10f, 0.28f, 0.50f, 0.88f, 0.93f, 0.97f, 0.99f, 1.f};
   int n = cfg->darts; if (n < 0) { float q = g.u(); n = 0; while (n < 7 && q > cdf[n]) n++; }
-  throwDarts(g, s, n, junk);
+  throwDarts(g, s, n, junk, cfg->group);
   bool hand = g.p(cfg->hand_prob); if (hand) intruder(g, s);
   placeCamera(g, s, cfg->min_tilt, cfg->max_tilt);
   if (cfg->size_cap > 0) { float k = float(cfg->size_cap) / std::max(s.W, s.H); if (k < 1) { s.W = int(s.W * k); s.H = int(s.H * k); s.fx *= k; s.cx *= k; s.cy *= k; } }
+  return hand;
+}
+
+// Which dart does each pixel show? 0 for none, otherwise the index into the tip labels plus one.
+int ds_ids(uint64_t seed, const DsConfig* cfg, uint8_t* ids, int32_t* w, int32_t* h) {
+  Rng g(seed); Scene s; float junk;
+  buildScene(g, s, cfg, nullptr, 0, junk);
+  *w = s.W; *h = s.H; std::memset(ids, 0, size_t(s.W) * s.H);
+#pragma omp parallel for schedule(dynamic, 8)
+  for (int y = 0; y < s.H; y++)
+    for (int x = 0; x < s.W; x++) {
+      V3 d = norm(s.ex * ((x + 0.5f - s.cx) / s.fx) + s.ey * ((y + 0.5f - s.cy) / s.fx) + s.ez);
+      Hit q; if (d.z < -1e-6f) q.t = -s.cam.z / d.z;
+      int id = 0;
+      for (size_t i = 0; i < s.darts.size(); i++) {
+        const Dart& D = s.darts[i];
+        if (!hitSphere(s.cam, d, D.bc, D.br, q.t)) continue;
+        bool a = hitPart(D.front, D, s.cam, d, q, false), b = hitPart(D.back, D, s.cam, d, q, false), c = hitFins(D, s.cam, d, q, false);
+        if (a || b || c) id = int(i) + 1;
+      }
+      if (id) { for (const Capsule& c : s.caps) if (hitCapsule(c, s.cam, d, q, true)) { id = 0; break; } }
+      if (id) { for (const Card& c : s.cards) if (hitCard(c, s.cam, d, q, true)) { id = 0; break; } }
+      ids[size_t(y) * s.W + x] = uint8_t(id);
+    }
+  return 0;
+}
+
+// Returns 0 on success. rgb must hold 1024*1024*3 bytes.
+int ds_render(uint64_t seed, const DsConfig* cfg, const uint8_t* tex, int texN, uint8_t* rgb, DsLabels* lab) {
+  Rng g(seed); Scene s; float junk;
+  bool hand = buildScene(g, s, cfg, tex, texN, junk);
 
   // exposure: meter roughly like a phone would
   float lum = 0; { Rng q(seed ^ 77); int m = 200; for (int i = 0; i < m; i++) { float px = q.u() * s.W, py = q.u() * s.H; V3 d = norm(s.ex * ((px - s.cx) / s.fx) + s.ey * ((py - s.cy) / s.fx) + s.ez); Hit h; if (trace(s, s.cam, d, h)) { V3 c = shade(s, d, h, q); lum += std::min(2.f, (c.x + c.y + c.z) / 3); } } lum /= m; }
@@ -774,9 +805,19 @@ int ds_render(uint64_t seed, const DsConfig* cfg, const uint8_t* tex, int texN, 
   for (int j = 0; j < 9; j++) lab->H[j] /= (j == 8 ? 1 : lab->H[8]); lab->H[8] = 1;
   for (int i = 0; i < lab->n; i++) {
     const Dart& D = s.darts[i]; lab->tips[4 * i] = D.tip.x; lab->tips[4 * i + 1] = D.tip.y; lab->tips[4 * i + 3] = 0;
-    // how much of the front third of the dart can the camera see?
-    int vis = 0, tot = 24;
-    for (int k = 0; k < tot; k++) { V3 p = D.tip + D.front.a * (2.f + k * 2.2f); V3 d = p - s.cam; float dist = len(d); d = d * (1 / dist); Hit h; h.t = dist - 8; bool blocked = false; for (size_t j = 0; j < s.darts.size(); j++) { const Dart& E = s.darts[j]; Hit hh; hh.t = dist - 8; if (hitPart(E.front, E, s.cam, d, hh, true) || hitPart(E.back, E, s.cam, d, hh, true) || hitFins(E, s.cam, d, hh, true)) { blocked = true; break; } } if (!blocked) for (const Capsule& c : s.caps) { Hit hh; hh.t = dist - 8; if (hitCapsule(c, s.cam, d, hh, true)) { blocked = true; break; } } if (!blocked) vis++; }
+    // how much of the dart can the camera see?
+    int vis = 0, all = 0; const int tot = 24;
+    float L1 = D.front.smax, L2 = D.back.nf ? D.back.smax : 0;
+    for (int k = 0; k < 2 * tot; k++) {
+      bool front = k < tot; float a = (k - tot + 0.5f) / tot * (L1 + L2);
+      V3 p = front ? D.tip + D.front.a * (2.f + k * 2.2f) : a < L1 ? D.tip + D.front.a * a : D.back.o + D.back.a * (a - L1);
+      V3 d = p - s.cam; float dist = len(d); d = d * (1 / dist);
+      bool blocked = false;
+      for (const Dart& E : s.darts) { Hit h; h.t = dist - 8; if (hitPart(E.front, E, s.cam, d, h, true) || hitPart(E.back, E, s.cam, d, h, true) || hitFins(E, s.cam, d, h, true)) { blocked = true; break; } }
+      if (!blocked) for (const Capsule& c : s.caps) { Hit h; h.t = dist - 8; if (hitCapsule(c, s.cam, d, h, true)) { blocked = true; break; } }
+      if (!blocked) (front ? vis : all)++;
+    }
+    lab->tips[4 * i + 3] = float(all) / tot;
     lab->tips[4 * i + 2] = float(vis) / tot;
   }
   return 0;

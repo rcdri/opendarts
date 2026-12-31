@@ -85,5 +85,5 @@ def synthetic(root):
     out = []
     for line in open(f"{root}/labels.jsonl"):
         d = json.loads(line)
-        out.append(dict(file=f"{root}/{d['file']}", H=np.array(d["H"]), tips=np.array(d["tips"], float).reshape(-1, 2), vis=np.array(d["vis"]), src="synth", split="train", hand=d["hand"], junk=d["junk"]))
+        out.append(dict(file=f"{root}/{d['file']}", H=np.array(d["H"]), tips=np.array(d["tips"], float).reshape(-1, 2), vis=np.maximum(np.array(d["vis"]), .8 * np.array(d.get("seen", d["vis"]))), front=np.array(d["vis"]), src="synth", split="train", hand=d["hand"], junk=d["junk"]))
     return out

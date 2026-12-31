@@ -88,8 +88,8 @@ def read(path, reduce=1):
 
 
 def tip_targets(px, vis, n):
-    """px: tips in crop pixels. Heat map, offsets and masks at stride 4."""
-    g = n // 4
+    """px: tips in crop pixels. Heat map, offsets and masks at stride 2."""
+    g = n // 2
     heat = np.zeros((g, g), np.float32)
     keep = np.ones((g, g), np.float32)
     off = np.zeros((2, g, g), np.float32)
@@ -97,14 +97,14 @@ def tip_targets(px, vis, n):
     best = np.full((g, g), 1e9, np.float32)
     yy, xx = np.mgrid[:g, :g].astype(np.float32)
     for (x, y), v in zip(px, vis):
-        cx, cy = x / 4 - .5, y / 4 - .5
+        cx, cy = x / 2 - .5, y / 2 - .5
         if not (-1 < cx < g and -1 < cy < g):
             continue
         d2 = (xx - cx) ** 2 + (yy - cy) ** 2
         if v < .12:  # nobody could see this one
-            keep[d2 < 16] = 0
+            keep[d2 < 36] = 0
             continue
-        t = np.exp(-d2 / (2 * .95 ** 2))
+        t = np.exp(-d2 / (2 * 1.25 ** 2))
         ix, iy = int(np.clip(round(cx), 0, g - 1)), int(np.clip(round(cy), 0, g - 1))
         t[iy, ix] = 1
         heat = np.maximum(heat, t)
@@ -114,6 +114,25 @@ def tip_targets(px, vis, n):
         om[near] = 1
         keep[iy, ix] = 1
     return heat, keep, off, om
+
+
+def body_targets(ids, C, px, n):
+    """Which cells (stride 4) show a dart, and the vector from each to that dart's tip in units of 32 px."""
+    g = n // 4
+    S = np.array([[.5, 0, -.25], [0, .5, -.25], [0, 0, 1.0]])
+    a = cv2.warpPerspective(ids, S @ C, (2 * g, 2 * g), flags=cv2.INTER_NEAREST)
+    a = a.reshape(g, 2, g, 2).transpose(0, 2, 1, 3).reshape(g, g, 4).max(2)
+    a[a > len(px)] = 0
+    m = (a > 0).astype(np.float32)
+    v = np.zeros((2, g, g), np.float32)
+    w = np.zeros((g, g), np.float32)
+    if m.any():
+        y, x = np.nonzero(a)
+        k = a[y, x] - 1
+        q = px[k]
+        v[0, y, x], v[1, y, x] = (q[:, 0] - (x + .5) * 4) / 32, (q[:, 1] - (y + .5) * 4) / 32
+        w[y, x] = 1 / np.bincount(k, minlength=len(px))[k]  # small glimpses of a dart count as much as big ones
+    return m, v, w
 
 
 class TipData(Dataset):
@@ -149,7 +168,12 @@ class TipData(Dataset):
         ideal = apply_h(np.linalg.inv(S @ R480_INV @ T), mm)
         flow = ((ideal - c) / 16).reshape(g, g, 2).transpose(2, 0, 1).astype(np.float32)
         fm = (np.hypot(mm[:, 0], mm[:, 1]) < 215).reshape(g, g).astype(np.float32)
-        return torch.from_numpy(crop[..., ::-1].transpose(2, 0, 1).copy()), heat[None], keep[None], off, om[None], flow, fm[None]
+        ids = cv2.imread(it["file"][:-3] + "png", cv2.IMREAD_UNCHANGED) if it["src"] == "synth" else None
+        if ids is not None:
+            bm, bv, bw = body_targets(ids, C, px, n)
+        else:
+            bm, bv, bw = np.zeros((n // 4, n // 4), np.float32), np.zeros((2, n // 4, n // 4), np.float32), np.zeros((n // 4, n // 4), np.float32)
+        return torch.from_numpy(crop[..., ::-1].transpose(2, 0, 1).copy()), heat[None], keep[None], off, om[None], flow, fm[None], bm[None], bv, bw[None], np.float32(ids is not None)
 
 
 def letterbox(shape, n=256):

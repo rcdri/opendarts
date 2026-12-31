@@ -5,9 +5,12 @@ import torch
 
 from .board import CROP, SECTORS, apply_h, rect_matrix, score
 from .data import letterbox, number_patch
+from .nets import tips_fine
 
 R = rect_matrix()
 R_INV = np.linalg.inv(R)
+LOW = .08     # weakest score map peak worth asking the bodies about
+HIDDEN = 6.0  # weight of votes needed to believe in a tip that is out of sight
 
 
 def fit_ellipse(p):
@@ -161,23 +164,70 @@ class Pipeline:
         H = H @ rot(np.radians(36 * k))
         return H / H[2, 2]
 
+    def decode(self, t, d):
+        """Tips from the score map, backed up by the votes of the dart bodies."""
+        s = 1 / (1 + np.exp(-t[0]))
+        pk = (s >= cv2.dilate(s, np.ones((3, 3)))) & (s > LOW)
+        y, x = np.nonzero(pk)
+        tips = np.stack([(x + t[1][y, x] + .5) * 2, (y + t[2][y, x] + .5) * 2], 1)
+        conf = s[y, x].astype(float)
+        by, bx = np.nonzero(d[0] > 0)
+        far = np.hypot(d[1][by, bx], d[2][by, bx]) * 32
+        v = np.stack([(bx + .5) * 4 + d[1][by, bx] * 32, (by + .5) * 4 + d[2][by, bx] * 32], 1)
+        w = 1 / (1 + (far / 40) ** 2)  # cells near the tip know best
+        # support: how much body points at this tip
+        sup = np.array([(w * (np.hypot(*(v - q).T) < 7 + .12 * far)).sum() for q in tips]) if len(tips) else np.zeros(0)
+        conf = conf * (.5 + .5 * np.minimum(1, sup / 3))
+        keep = conf > self.thresh
+        tips, conf = tips[keep], conf[keep]
+        order = np.argsort(-conf)
+        ok = []
+        for i in order:  # the same dart twice
+            if all(np.hypot(*(tips[i] - tips[j])) > 3.2 for j in ok):
+                ok.append(i)
+        tips, conf = tips[ok], conf[ok]
+        # bodies whose tip nobody saw: a tight bundle of votes with no tip nearby
+        free = np.ones(len(v), bool)
+        for q in tips:
+            free &= np.hypot(*(v - q).T) > 9 + .2 * far
+        for _ in range(3):
+            if (w * free).sum() < HIDDEN:
+                break
+            fv, fw = v[free], w[free]
+            m = np.array([(fw * (np.hypot(*(fv - q).T) < 7)).sum() for q in fv[:: max(1, len(fv) // 80)]])
+            q = fv[:: max(1, len(fv) // 80)][m.argmax()]
+            if m.max() < HIDDEN:
+                break
+            near = np.hypot(*(fv - q).T) < 7
+            q = (fv[near] * fw[near, None]).sum(0) / fw[near].sum()
+            tips, conf = np.vstack([tips, q]), np.append(conf, .3)
+            free &= np.hypot(*(v - q).T) > 9 + .2 * far
+        # the line each dart makes across the flattened board: from the tip towards the flight
+        c = np.stack([(bx + .5) * 4, (by + .5) * 4], 1)
+        self.axes = np.zeros((len(tips), 2))
+        for i, q in enumerate(tips):
+            e = c - q
+            n = np.hypot(*e.T)
+            m = (np.hypot(*(v - q).T) < 7 + .12 * far) & (n > 6)
+            if m.sum() >= 3:
+                u = (e[m] / n[m, None]).sum(0)
+                self.axes[i] = u / max(1e-6, np.hypot(*u))
+        return tips, conf
+
     @torch.no_grad()
     def look(self, im, H):
         """One pass over the flattened view: tips in flattened pixels, and the alignment correction G."""
         x = cv2.warpPerspective(im, R @ np.linalg.inv(H), (CROP, CROP), flags=cv2.INTER_LINEAR)
-        t, f = self.tip(self._t(x))
-        t, f = t[0].numpy(), f[0].numpy()
+        t, f, body = self.tip(self._t(x))
+        t, f = tips_fine(t)[0].numpy(), f[0].numpy()
         g = f.shape[1]
         c = (np.stack(np.meshgrid(np.arange(g), np.arange(g)), -1).reshape(-1, 2) + .5) * 16
         d = f[:2].reshape(2, -1).T * 16
         w = np.exp(-np.clip(f[2].reshape(-1), -4, 4)) ** 2
         w *= np.hypot(c[:, 0] - 240, c[:, 1] - 240) < 225
         G, res = fit_homography(c, c + d, w)
-        s = 1 / (1 + np.exp(-t[0]))
-        pk = (s >= cv2.dilate(s, np.ones((3, 3)))) & (s > self.thresh)
-        y, xx = np.nonzero(pk)
-        tips = np.stack([(xx + t[1][y, xx] + .5) * 4, (y + t[2][y, xx] + .5) * 4], 1)
-        return tips, s[y, xx], G, dict(res=res, shift=float(np.abs(d)[w > 0].mean()), conf=float(np.average(np.exp(np.clip(f[2].reshape(-1), -4, 4)), weights=w > 0)))
+        tips, conf = self.decode(t, body[0].numpy())
+        return tips, conf, G, dict(res=res, shift=float(np.abs(d)[w > 0].mean()), conf=float(np.average(np.exp(np.clip(f[2].reshape(-1), -4, 4)), weights=w > 0)))
 
     def refine(self, im, H, n=2):
         for _ in range(n):

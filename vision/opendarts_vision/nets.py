@@ -38,7 +38,10 @@ def up(x):
 
 
 class TipNet(nn.Module):
-    """Flattened board (3 x H x W, 0..1) -> tips at stride 4 [score, dx, dy] and alignment at stride 16 [dx, dy, log b]."""
+    """Flattened board (3 x H x W, 0..1) -> tips at stride 2 [score, dx, dy] and alignment at stride 16 [dx, dy, log b].
+
+    The tip head packs four sub-cells into channels at stride 4 (4 scores, 4 dx, 4 dy), so darts a few mm apart stay separate.
+    A third output at stride 4 marks dart bodies, and every body cell points at its own tip: [score, dx, dy] in units of 32 px."""
 
     def __init__(self, w=(12, 24, 40, 72, 96)):
         super().__init__()
@@ -52,10 +55,12 @@ class TipNet(nn.Module):
         self.l16, self.f16 = ConvBN(e, d), Sep(d)
         self.l8, self.f8 = ConvBN(d, c), Sep(c)
         self.u4, self.l4, self.f4 = ConvBN(c, 32), ConvBN(b, 32), nn.Sequential(Sep(32), Sep(32))
-        self.tip, self.flow = nn.Conv2d(32, 3, 1), nn.Conv2d(d, 3, 1)
-        nn.init.constant_(self.tip.bias[:1], -4.0)
+        self.tip, self.flow = nn.Conv2d(32, 12, 1), nn.Conv2d(d, 3, 1)
+        self.body = nn.Conv2d(32, 3, 1)
         with torch.no_grad():
-            self.tip.bias[1:] = 0
+            self.body.bias[:1] = -3.0
+            self.tip.bias[:4] = -5.0
+            self.tip.bias[4:] = 0
             self.flow.weight.mul_(0.1)
 
     def forward(self, x):
@@ -66,7 +71,7 @@ class TipNet(nn.Module):
         p16 = self.f16(p16 + up(self.l16(self.s32(p16))))
         p8 = self.f8(p8 + up(self.l8(p16)))
         p4 = self.f4(self.l4(p4) + up(self.u4(p8)))
-        return self.tip(p4), self.flow(p16)
+        return self.tip(p4), self.flow(p16), self.body(p4)
 
 
 class BoardNet(nn.Module):
@@ -107,11 +112,16 @@ class NumberNet(nn.Module):
         return self.out(torch.relu(self.mix(self.f(x * 2 - 1)))).flatten(1)
 
 
+def tips_fine(t):
+    """(B, 12, h, w) -> (B, 3, 2h, 2w)"""
+    return nn.functional.pixel_shuffle(t, 2)
+
+
 def fuse(model):
     """Fold batch norm into the convolutions, for export."""
     model = model.eval()
     for m in model.modules():
-        if isinstance(m, ConvBN):
+        if isinstance(m, ConvBN) and isinstance(m[1], nn.BatchNorm2d):
             c = torch.nn.utils.fusion.fuse_conv_bn_eval(m[0], m[1])
             m[0], m[1] = c, nn.Identity()
     return model
