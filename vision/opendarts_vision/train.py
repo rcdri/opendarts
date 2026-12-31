@@ -1,0 +1,118 @@
+"""python -m opendarts_vision.train tip|board|number --out runs/x --minutes 40 --synth DIR [--synth DIR] [--deepdarts DIR --labels labels.pkl] [--init ckpt]"""
+import argparse
+import copy
+import json
+import math
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+
+from . import data, real
+from .nets import BoardNet, NumberNet, TipNet
+
+
+def tip_loss(out, b):
+    (t, f), (_, heat, keep, off, om, flow, fm) = out, b
+    p = torch.sigmoid(t[:, :1]).clamp(1e-5, 1 - 1e-5)
+    pos = (heat == 1).float()
+    lp = -(pos * (1 - p) ** 2 * p.log() + (1 - pos) * (1 - heat) ** 4 * p ** 2 * (1 - p).log()) * keep
+    n = pos.sum().clamp(min=1)
+    l_heat = lp.sum() / n
+    l_off = (F.smooth_l1_loss(t[:, 1:], off, reduction="none", beta=.1) * om).sum() / om.sum().clamp(min=1)
+    s = f[:, 2:].clamp(-5, 4)
+    l_flow = (((f[:, :2] - flow).abs().sum(1, keepdim=True) * torch.exp(-s) + 2 * s) * fm).sum() / fm.sum().clamp(min=1)
+    err = ((f[:, :2] - flow).abs() * fm).sum() / fm.sum().clamp(min=1) * 8
+    return l_heat + 2 * l_off + .25 * l_flow, dict(heat=l_heat.item(), off=l_off.item(), flowpx=err.item())
+
+
+def board_loss(o, b):
+    _, mask, heat = b
+    l1 = F.binary_cross_entropy_with_logits(o[:, :1], mask)
+    p = torch.sigmoid(o[:, :1])
+    dice = 1 - (2 * (p * mask).sum((1, 2, 3)) + 1) / (p.sum((1, 2, 3)) + mask.sum((1, 2, 3)) + 1)
+    l2 = F.binary_cross_entropy_with_logits(o[:, 1:], heat, pos_weight=torch.tensor(20.0))
+    return l1 + dice.mean() + 4 * l2, dict(mask=l1.item(), dice=dice.mean().item(), bull=l2.item())
+
+
+def number_loss(o, b):
+    y = b[1].flatten()
+    return F.cross_entropy(o, y, label_smoothing=.02), dict(acc=(o.argmax(1) == y).float().mean().item())
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("task", choices=["tip", "board", "number"])
+    p.add_argument("--out", required=True)
+    p.add_argument("--synth", action="append", default=[])
+    p.add_argument("--deepdarts")
+    p.add_argument("--labels")
+    p.add_argument("--real-share", type=float, default=.35)
+    p.add_argument("--init")
+    p.add_argument("--minutes", type=float, default=30)
+    p.add_argument("--lr", type=float, default=2.5e-3)
+    p.add_argument("--batch", type=int, default=24)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--threads", type=int, default=3)
+    p.add_argument("--size", type=int, default=320)
+    a = p.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    torch.manual_seed(0)
+    torch.set_num_threads(a.threads)
+    synth = [d for s in a.synth for d in real.synthetic(s)]
+    rl = [d for d in real.deepdarts(a.deepdarts, a.labels) if d["split"] == "train"] if a.deepdarts else []
+    if a.task != "tip" and rl:  # these tasks have few distinct real boards, so a sprinkle is enough
+        synth = synth + rl[::4]
+    items, w = synth, None
+    if a.task == "tip" and rl:
+        n2 = sum(d["src"] == "d2" for d in rl)
+        items = synth + rl
+        w = [(1 - a.real_share) / len(synth)] * len(synth) + [a.real_share / 2 / (n2 if d["src"] == "d2" else len(rl) - n2) for d in rl]
+    N = 10 ** 9 // 8
+    ds = {"tip": lambda: data.TipData(items, N, a.size, weights=w), "board": lambda: data.BoardData(items, N), "number": lambda: data.NumberData(items, N)}[a.task]()
+    net = {"tip": TipNet, "board": BoardNet, "number": NumberNet}[a.task]()
+    loss = {"tip": tip_loss, "board": board_loss, "number": number_loss}[a.task]
+    if a.init:
+        net.load_state_dict(torch.load(a.init)["model"])
+    net = net.to(memory_format=torch.channels_last)
+    ema = copy.deepcopy(net).eval()
+    dec = [q for q in net.parameters() if q.ndim > 1]
+    opt = torch.optim.AdamW([dict(params=dec, weight_decay=.02), dict(params=[q for q in net.parameters() if q.ndim <= 1], weight_decay=0)], lr=a.lr)
+    dl = DataLoader(ds, a.batch, num_workers=a.workers, prefetch_factor=4, shuffle=False)
+    t0, k, avg = time.time(), 0, {}
+    print(json.dumps(dict(items=len(items), real=len(rl))), flush=True)
+    for b in dl:
+        q = (time.time() - t0) / 60 / a.minutes
+        if q >= 1:
+            break
+        lr = a.lr * (min(1, k / 200) * (0.02 + 0.98 * .5 * (1 + math.cos(math.pi * q))))
+        for g in opt.param_groups:
+            g["lr"] = lr
+        x = b[0].float().div_(255)
+        if a.task == "number":
+            x = x.flatten(0, 1)
+        net.train()
+        l, m = loss(net(x.to(memory_format=torch.channels_last)), b)
+        opt.zero_grad()
+        l.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 5)
+        opt.step()
+        k += 1
+        e = min(.998, (1 + k) / (20 + k))
+        with torch.no_grad():
+            for u, v in zip(ema.state_dict().values(), net.state_dict().values()):
+                u.lerp_(v, 1 - e) if u.dtype.is_floating_point else u.copy_(v)
+        for n, v in dict(m, loss=l.item()).items():
+            avg[n] = v if n not in avg else avg[n] * .98 + v * .02
+        if k % 200 == 0:
+            print(f"step {k} {q * 100:.0f}% {k * a.batch / (time.time() - t0):.1f}/s " + " ".join(f"{n}={v:.4f}" for n, v in avg.items()), flush=True)
+            torch.save(dict(model=ema.state_dict(), step=k), f"{a.out}/last.pt")
+    torch.save(dict(model=ema.state_dict(), step=k), f"{a.out}/last.pt")
+    print("TRAIN_DONE", k, flush=True)
+
+
+if __name__ == "__main__":
+    main()
