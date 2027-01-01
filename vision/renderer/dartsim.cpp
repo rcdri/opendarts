@@ -109,6 +109,7 @@ struct Dart {
 struct Capsule { V3 a, b; float r; Material m; };
 struct Card { V3 c, u, v, n; float hu, hv; Material m; int pat; V3 c2; uint32_t seed; };
 
+struct Fleck { float x, y, c, s, len, r, a; V3 col; };  // a worn spot, or a mark dragged by a point when `len` is not 0
 struct Light { int type; V3 pos; float rad; V3 col; V3 center; float ringR; };
 
 // ---- scene -----------------------------------------------------------------------------------
@@ -120,7 +121,7 @@ struct Scene {
   float sisal, wear, speck, holes, crack, fade, numZ, numWireShade;
   uint32_t seed; bool haveSurround; float surroundR, surroundZ; int wallPat; float wallScale; V3 wall2;
   float dirt;
-  std::vector<V3> holeList;
+  std::vector<V3> holeList; std::vector<Fleck> flecks;
   const uint8_t* tex = nullptr; int texN = 0;   // 3 channels: numbers, logo A, logo B (y down)
   std::vector<Dart> darts;
   std::vector<Capsule> caps;
@@ -208,6 +209,11 @@ Material boardMaterial(const Scene& s, V3 p, V3& n) {
   if (r > s.rD1) {
     float tx[3]; texSample(s, p.x, p.y, tx);
     col = mix(col, s.logoA, tx[1]); col = mix(col, s.logoB, tx[2]);
+  }
+  for (const Fleck& k : s.flecks) {
+    float dx = p.x - k.x, dy = p.y - k.y, u = dx * k.c + dy * k.s, v = dy * k.c - dx * k.s; u -= clampf(u, -k.len, k.len);
+    float q = (u * u + v * v) / (k.r * k.r);
+    if (q < 1) col = mix(col, k.col, clampf(k.a * (1 - q) * (0.35f + 1.3f * vnoise(p.x * 1.7f, p.y * 1.7f, s.seed + 29)), 0, 1));
   }
   for (const V3& h : s.holeList) {
     float dx = p.x - h.x, dy = p.y - h.y, d2 = dx * dx + dy * dy;
@@ -519,8 +525,8 @@ struct DartStyle {
 DartStyle randomStyle(Rng& g, float junk) {
   DartStyle d{}; d.junk = junk;
   bool cheap = g.p(0.3f + 0.5f * junk);
-  d.needle = g.u(16, 34); if (g.p(0.1f)) d.needle = g.u(5, 14);
-  d.needleR = g.u(0.85f, 1.35f);
+  d.needle = g.u(18, 41); if (g.p(0.1f)) d.needle = g.u(5, 14);
+  d.needleR = g.u(0.65f, 1.3f);
   d.barrel = cheap ? g.u(26, 48) : g.u(38, 58);
   d.barrelR = cheap ? g.u(3.4f, 5.6f) : g.u(2.7f, 3.8f);
   d.nose = g.u(3, 14); d.barrelShape = g.i(4);
@@ -528,7 +534,8 @@ DartStyle randomStyle(Rng& g, float junk) {
   d.finLen = g.u(30, 50); d.finW = g.u(13, 23);
   float q = g.u(); d.shape = q < 0.42f ? 0 : q < 0.6f ? 1 : q < 0.72f ? 2 : q < 0.82f ? 3 : q < 0.9f ? 4 : q < 0.96f ? 5 : 6;
   d.barrelMat = cheap ? (g.p(0.55f) ? 1 : g.p(0.4f) ? 4 : 3 + 2 * g.i(2)) : (g.p(0.6f) ? 0 : g.p(0.5f) ? 2 : 5);
-  d.mats[0] = metalMat(g, g.p(0.8f) ? 0 : g.p(0.5f) ? 2 : 1); d.mats[1] = metalMat(g, d.barrelMat);
+  d.mats[0] = metalMat(g, g.p(0.6f) ? 0 : g.p(0.8f) ? 2 : 1); if (g.p(0.3f)) { d.mats[0].albedo = d.mats[0].albedo * g.u(0.1f, 0.6f); d.mats[0].metal *= 0.5f; d.mats[0].spec *= g.u(0, 1); }
+  d.mats[1] = metalMat(g, d.barrelMat);
   Material sh; float k = g.u();
   sh.albedo = k < 0.35f ? V3(g.u(0.01f, 0.06f)) : k < 0.5f ? V3(g.u(0.6f, 0.9f)) : hsv(g.u(), g.u(0.5f, 1), g.u(0.3f, 0.95f)); sh.spec = 0.25f; sh.gloss = 30;
   if (g.p(0.2f)) sh = metalMat(g, 3);
@@ -653,6 +660,13 @@ void setupBoard(Rng& g, Scene& s) {
   s.logoA = g.p(0.5f) ? V3(g.u(0.5f, 0.95f)) : hsv(g.u(), g.u(0.5f, 1), g.u(0.4f, 0.95f)); s.logoB = g.p(0.5f) ? V3(0.7f, 0.05f, 0.05f) : hsv(g.u(), g.u(0.3f, 1), g.u(0.3f, 0.95f));
   int nh = g.p(0.5f) ? g.i(40) : g.i(12);
   for (int i = 0; i < nh; i++) { bool aim = g.p(0.6f); float r = std::sqrt(g.u()) * 172, a = g.u(0, 6.2832f); s.holeList.push_back(aim ? V3(g.n(0, 22), 100 + g.n(0, 26), g.u(0.4f, 1.1f)) : V3(r * std::sin(a), r * std::cos(a), g.u(0.4f, 1.1f))); }
+  int nf = g.p(0.35f) ? 0 : g.p(0.5f) ? 1 + g.i(6) : 5 + g.i(30);
+  for (int i = 0; i < nf; i++) {
+    bool aim = g.p(0.35f); float r = std::sqrt(g.u()) * 168, a = g.u(0, 6.2832f), t = g.u(0, 3.1416f); Fleck k;
+    k.x = aim ? g.n(0, 24) : r * std::sin(a); k.y = aim ? 95 + g.n(0, 30) : r * std::cos(a); k.c = std::cos(t); k.s = std::sin(t);
+    k.len = g.p(0.25f) ? g.u(1, 9) : 0; k.r = k.len > 0 ? g.u(0.5f, 1.4f) : g.p(0.7f) ? g.u(0.8f, 3.f) : g.u(3, 6.5f); k.a = g.u(0.25f, 1.1f);
+    k.col = g.p(0.7f) ? V3(0.5f, 0.47f, 0.42f) * g.u(0.3f, 1.5f) : V3(0.06f, 0.05f, 0.04f) * g.u(0.3f, 2.5f); s.flecks.push_back(k);
+  }
   s.haveSurround = g.p(0.55f); s.surroundR = g.u(265, 370); s.surroundZ = g.u(-14, 3);
   s.surround = g.p(0.65f) ? V3(g.u(0.01f, 0.05f)) : hsv(g.u(), g.u(0.4f, 1), g.u(0.08f, 0.7f));
   s.wallPat = g.i(6); s.wallScale = g.u(0.6f, 1.6f); bool grey = g.p(0.55f);

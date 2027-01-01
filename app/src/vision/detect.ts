@@ -1,5 +1,6 @@
 /** Photo to darts: find the board, flatten it, find the tips. Mirrors vision/opendarts_vision/pipeline.py. */
 import { type Alignment, align } from './align';
+import { view } from './change';
 import { CROP, type M3, type P2, RECT_INV, at, discHomography, fitEllipse, inv, median, mul, numberPatch, rot, sectorAt, template, unit } from './geom';
 import { type Flavour, type Kernels, Net, type Tensor, loadKernels } from './nn';
 
@@ -7,8 +8,8 @@ export interface Models { board: ArrayBuffer; tip: ArrayBuffer; number: ArrayBuf
 export interface Frame { data: Uint8Array | Uint8ClampedArray; w: number; h: number }
 /** Board mm. `ax`, `ay` point along the board from the tip towards the flight (0, 0 when unknown). `hidden` tips were inferred from the dart's body. */
 export interface Tip { x: number; y: number; conf: number; ax: number; ay: number; hidden?: boolean }
-/** `agree` is the share of wires that were where they should be, and `moved` how far the board slipped, in mm. */
-export interface Look { tips: Tip[]; H: M3; agree: number; moved: number }
+/** `agree` is the share of wires that were where they should be, `moved` how far the board slipped, in mm, and `view` a small picture of it. */
+export interface Look { tips: Tip[]; H: M3; agree: number; moved: number; view?: Uint8Array }
 /** `read` says whether the printed numbers had a say, or only the way the board hangs. */
 export interface Found { H: M3; margin: number; read: boolean }
 /** Direction of the 20 in the picture. `sure` when a person confirmed it. */
@@ -113,10 +114,12 @@ export class Detector {
   look(H: M3): Look {
     const n = CROP;
     this.ideal ??= template();
-    let q: Alignment | null = null;
+    let q: Alignment | null = null, small: Uint8Array;
     const [t, body] = this.tip.run(n, n, (p) => {
       this.warp(mul(H, RECT_INV), p, n, 1);
-      q = align(new Float32Array(this.k.memory.buffer, p, 3 * n * n), [4, 3]);
+      const flat = new Float32Array(this.k.memory.buffer, p, 3 * n * n);
+      small = view(flat);
+      q = align(flat, [4, 3]);
       new Float32Array(this.k.memory.buffer, p + 12 * n * n, 2 * n * n).set(this.ideal!);
     });
     const { G, agree } = q!, ok = agree >= 0.25; // too much is covered to measure a slip, so trust what we had
@@ -125,7 +128,7 @@ export class Detector {
       const p = at(toMm, d.x, d.y), e = at(toMm, d.x + d.ax * 20, d.y + d.ay * 20), w = Math.hypot(e[0] - p[0], e[1] - p[1]);
       return { x: p[0], y: p[1], conf: d.conf, hidden: d.hidden, ax: w > 1e-6 ? (e[0] - p[0]) / w : 0, ay: w > 1e-6 ? (e[1] - p[1]) / w : 0 };
     });
-    return { tips, H: ok ? unit(mul(H, G)) : H, agree, moved: ok ? Math.hypot(G[2], G[5]) : 0 };
+    return { tips, H: ok ? unit(mul(H, G)) : H, agree, moved: ok ? Math.hypot(G[2], G[5]) : 0, view: small! };
   }
 
   /**
@@ -191,7 +194,9 @@ export function choose(H: M3, votes: number[], up: Up = UP): Found {
 const LOOK_INV: M3 = [520 / 256, 0, -260, 0, -520 / 256, 260, 0, 0, 1];
 
 const LOW = 0.08;
-const HIDDEN = 6;
+const HIDDEN = 18;
+/** ... and only on the scoring part of the board, in flattened pixels, because anywhere else it scores nothing. */
+const REACH = 196;
 
 /** Tips from the score map, backed up by the votes of the dart bodies. Works in pixels of the flattened view. */
 export function decode(t: Tensor, body: Tensor, thresh: number) {
@@ -228,7 +233,7 @@ export function decode(t: Tensor, body: Tensor, thresh: number) {
   tips.forEach(claim);
   // bodies whose tip nobody saw: a tight bundle of votes with no tip nearby
   for (let r = 0; r < 3; r++) {
-    const F = V.filter((v) => v.free);
+    const F = V.filter((v) => v.free && Math.hypot(v.x - CROP / 2, v.y - CROP / 2) < REACH);
     if (F.reduce((a, v) => a + v.w, 0) < HIDDEN) break;
     let best = 0, bq = F[0];
     for (let i = 0; i < F.length; i += Math.max(1, Math.floor(F.length / 80))) { let m = 0; for (const v of F) if (Math.hypot(v.x - F[i].x, v.y - F[i].y) < 7) m += v.w; if (m > best) { best = m; bq = F[i]; } }

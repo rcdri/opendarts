@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="field">#0B3D2E</color>
+    <style name="Opendarts" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/field</item>
+        <item name="android:colorAccent">#C21F32</item>
+    </style>
+</resources>

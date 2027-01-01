@@ -135,6 +135,16 @@ def body_targets(ids, C, px, n):
     return m, v, w
 
 
+def nearest_tip(px, n):
+    """For every pixel at stride 2, where the closest labelled tip is. Far away when there is none."""
+    g = n // 2
+    if not len(px):
+        return np.full((2, g, g), 1e4, np.float32)
+    yy, xx = (np.mgrid[:g, :g] + .5) * 2
+    k = ((xx[..., None] - px[:, 0]) ** 2 + (yy[..., None] - px[:, 1]) ** 2).argmin(2)
+    return px[k].transpose(2, 0, 1).astype(np.float32)
+
+
 TEMPLATE = np.round(template() * 255).astype(np.uint8)
 
 
@@ -174,7 +184,7 @@ class TipData(Dataset):
         else:
             bm, bv, bw = np.zeros((n // 4, n // 4), np.float32), np.zeros((2, n // 4, n // 4), np.float32), np.zeros((n // 4, n // 4), np.float32)
         x = np.concatenate([crop[..., ::-1].transpose(2, 0, 1), TEMPLATE[:, oy:oy + n, ox:ox + n]])
-        return torch.from_numpy(x), heat[None], keep[None], off, om[None], bm[None], bv, bw[None], np.float32(ids is not None)
+        return torch.from_numpy(x), heat[None], keep[None], off, om[None], bm[None], bv, bw[None], np.float32(ids is not None), nearest_tip(px, n)
 
 
 def letterbox(shape, n=256):

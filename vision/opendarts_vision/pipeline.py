@@ -12,7 +12,8 @@ R = rect_matrix()
 R_INV = np.linalg.inv(R)
 TEMPLATE = torch.from_numpy(template())[None]
 LOW = .08     # weakest score map peak worth asking the bodies about
-HIDDEN = 6.0  # weight of votes needed to believe in a tip that is out of sight
+HIDDEN = 18.0 # weight of votes needed to believe in a tip that is out of sight
+REACH = 196.0  # ... and only on the scoring part of the board (170 mm, in flattened pixels), because anywhere else it scores nothing
 
 
 def fit_ellipse(p):
@@ -178,6 +179,7 @@ class Pipeline:
         free = np.ones(len(v), bool)
         for q in tips:
             free &= np.hypot(*(v - q).T) > 9 + .2 * far
+        free &= np.hypot(*(v - CROP / 2).T) < REACH
         for _ in range(3):
             if (w * free).sum() < HIDDEN:
                 break

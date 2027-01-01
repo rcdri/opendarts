@@ -1,5 +1,6 @@
 /** Turns a stream of camera frames into "a dart landed here" and "the darts were taken out". */
 import { type Dart, R, SECTORS, hit } from '../engine/board';
+import { Change } from './change';
 import type { Frame, Look, Tip, Up } from './detect';
 import { type M3, at, inv } from './geom';
 
@@ -48,6 +49,8 @@ const TW = 96, TH = 96;
 const BRIEF = 650, SMALL = 0.12, VISIT = 1500;
 /** How long a dart has to be gone before it counts as fallen: after a brief flicker, and when a hand may be involved. */
 const GONE = 1500, GONE_HAND = 6000;
+/** ... and when a hand took at least two of them and left something behind. */
+const GONE_MOST = 3000;
 
 /** How close a spot is to the nearest scoring wire, in mm. */
 export function wireGap(x: number, y: number): number {
@@ -76,6 +79,11 @@ export class Tracker {
   private now = 0;
   private turnAt = 0;
   private blank = 0;
+  /** The last stretch of movement that was more than a dart landing or dropping. */
+  private hand = 0;
+  /** The board without the darts of this turn. Only what differs from it can be a dart. */
+  private base: Uint8Array | null = null;
+  private view: Uint8Array | undefined;
   private move: Motion = { id: 0, from: -1e9, to: -1e9, peak: 0, armed: false, spent: true };
   /** Extra opinion from a second camera, refreshed from outside. */
   merge: ((tips: Tip[]) => Tip[]) | null = null;
@@ -90,6 +98,7 @@ export class Tracker {
   lock(H: M3, sure = false) {
     this.H = H;
     const c = at(H, 0, 0), t = at(H, 0, 100), n = Math.hypot(t[0] - c[0], t[1] - c[1]);
+    this.base = null;
     this.up = { x: (t[0] - c[0]) / n, y: (t[1] - c[1]) / n, sure: sure || !!this.up?.sure };
     this.mask = null;
     this.dirty = true;
@@ -177,13 +186,38 @@ export class Tracker {
     }
     this.bad = 0;
     if (q.moved > 0.6) { this.H = q.H; this.mask = null; }
-    const tips = this.merge ? this.merge(q.tips) : q.tips;
+    this.view = q.view;
+    const own = this.sift(q.tips), tips = this.merge ? this.merge(own) : own;
     this.take(tips, events);
     return done(status(), true, tips);
   }
 
+  /** Leaves out things that look like a dart but were there before anyone threw. */
+  private sift(tips: Tip[]): Tip[] {
+    const v = this.view;
+    if (!v) return tips;
+    if (!this.base) {
+      // just started, or the camera moved: only clear darts count until the board has been seen empty
+      const t = this.darts.length ? tips : tips.filter((q) => q.conf >= 0.5 && !q.hidden);
+      if (!t.length && !this.darts.length) this.base = v;
+      return t;
+    }
+    const c = new Change(v, this.base);
+    const t = c.usual > 15 ? tips // the light changed too much to tell
+      : tips.filter((q) => this.darts.some((d) => Math.hypot(d.x - q.x, d.y - q.y) < 9) || c.at(q.x, q.y) >= (q.hidden || q.conf < 0.6 ? Math.max(12, 2.6 * c.usual) : Math.max(8, 2 * c.usual)));
+    if (!t.length && !this.darts.length && !c.any()) this.base = v; // keep up with slow changes of the light
+    return t;
+  }
+
+  /** The board is as good as empty. */
+  private clear(events: Event[]) {
+    this.darts = []; this.empty = 0; this.turnAt = this.now; this.base = this.view ?? null;
+    events.push({ t: 'cleared' });
+  }
+
   /** Match what we see now with what we already know. */
   private take(tips: Tip[], events: Event[]) {
+    if (!this.brief()) this.hand = this.move.id;
     const pairs: { d: Seen; t: Tip; r: number }[] = [];
     for (const d of this.darts) for (const t of tips) {
       if (d.fell) continue;
@@ -224,16 +258,21 @@ export class Tracker {
 
     const up = this.darts.filter((d) => d.told && !d.fell);
     if (!tips.length && up.length && !(up.length === 1 && this.brief())) {
-      if (++this.empty >= 2) { this.darts = []; this.empty = 0; this.turnAt = this.now; events.push({ t: 'cleared' }); }
+      if (++this.empty >= 2) this.clear(events);
       return;
     }
     this.empty = 0;
     if (!tips.length && !up.length && this.room > 0 && this.move.armed && !this.move.spent && this.move.peak >= 0.1 && this.move.to - this.move.from >= VISIT && ++this.blank >= 2) {
       this.move.spent = true;
       this.blank = 0;
+      this.base = this.view ?? null;
       events.push({ t: 'visit' });
     }
     if (this.room > 0) for (const t of fresh) if (this.darts.filter((d) => !d.told).length < this.room) this.darts.push({ id: this.id++, x: t.x, y: t.y, ax: t.ax, ay: t.ay, conf: t.conf, n: 1, missed: 0, told: false, hidden: !!t.hidden, born: this.move.id, seen: this.move.id, since: 0 });
+    for (const d of up) if (d.missed) this.hide(d);
+    // Someone took most of the darts out. What is left has been forgotten, or was never a dart.
+    const gone = up.filter((d) => d.missed >= 3 && !d.under && d.seen < this.hand);
+    if (this.view && gone.length * 2 >= up.length && gone.length && gone.every((d) => this.now - d.since >= (gone.length > 1 ? GONE_MOST : GONE_HAND))) return this.clear(events);
     for (const d of up) if (d.missed) this.missing(d, events);
     // announce the ones we are sure about: clear sightings straight away, close calls after a few more looks
     for (const d of this.darts) {
@@ -246,14 +285,18 @@ export class Tracker {
     }
   }
 
-  /** A dart we knew is not visible. Either a newer dart is in front of it, or it dropped out. */
-  private missing(d: Seen, events: Event[]) {
+  /** Is a dart we can't see behind a newer one? */
+  private hide(d: Seen) {
     d.under = this.darts.some((q) => {
       if (q === d || q.fell || q.missed || q.born <= d.seen) return false;
       const k = Math.max(0, Math.min(130, (d.x - q.x) * q.ax + (d.y - q.y) * q.ay)); // closest point along its body
       return Math.hypot(d.x - q.x - k * q.ax, d.y - q.y - k * q.ay) < 24;
     });
-    if (d.under || d.missed < 3 || this.now - d.since < (d.seen !== this.move.id && this.brief() ? GONE : GONE_HAND)) return;
+  }
+
+  /** A dart we knew is not visible, and nothing is in front of it: it dropped out. */
+  private missing(d: Seen, events: Event[]) {
+    if (d.under || d.missed < 3 || this.now - d.since < (d.seen >= this.hand && d.seen !== this.move.id ? GONE : GONE_HAND)) return;
     d.fell = true;
     events.push({ t: 'fell', id: d.id, dart: hit(d.x, d.y) });
   }

@@ -1,12 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { afterAll, describe, expect, it } from 'vitest';
 import { label } from '../src/engine/board';
 import { type Look, type Tip, type Up, choose } from '../src/vision/detect';
+import { Change, VIEW } from '../src/vision/change';
 import { combine, fuse } from '../src/vision/fuse';
 import { type M3, at, discHomography, fitEllipse, fromFour, inv, mul, rot, template, unit } from '../src/vision/geom';
 import { type Event, Tracker, wireGap } from '../src/vision/tracker';
 
 const I: M3 = [1, 0, 240, 0, -1, 240, 0, 0, 1];
 const tip = (x: number, y: number, conf = 0.95, extra: Partial<Tip> = {}): Tip => ({ x, y, conf, ax: 0, ay: 0, ...extra });
+
+/** A small picture of a board with something dark at every dart. */
+const paint = (t: Tip[], light = 1) => {
+  const v = new Uint8Array(3 * VIEW * VIEW), K = 480 / 416 / 5;
+  for (let y = 0; y < VIEW; y++) for (let x = 0; x < VIEW; x++) for (let c = 0; c < 3; c++) v[3 * (y * VIEW + x) + c] = light * (t.some((q) => Math.hypot(x + 0.5 - 48 - q.x * K, y + 0.5 - 48 + q.y * K) < 2) ? 40 : 110 + ((x * 7 + y * 13) % 20));
+  return v;
+};
 
 /** A pretend camera: tests say what is on the board and whether something is moving. */
 class Fake {
@@ -17,14 +27,37 @@ class Fake {
   seed = 1;
   agree = 0.9;
   looks = 0;
+  /** What is really on the board, when a test wants the tracker to see a picture of it. */
+  real: Tip[] | null = null;
+  light = 1;
   setFrame() {}
   thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length * this.cover; i++) a[(i * 5) % a.length] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
-  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0 }; }
+  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0, view: this.real ? paint(this.real, this.light) : undefined }; }
   ups: (Up | undefined)[] = [];
   locate(up?: Up) { this.ups.push(up); return { H: I, margin: 9 }; }
 }
+/** With RECORD=1, everything the tracker saw and said here is saved as a test for the Kotlin version, which has to do the same. */
+const tape: object[][] = [], round = (_: string, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString('base64') : v);
+const record = (tr: Tracker, cam: Fake) => {
+  if (!process.env.RECORD) return tr;
+  const ops: object[] = []; let now: Record<string, unknown> = {};
+  tape.push(ops);
+  const spy = <K extends 'thumb' | 'look' | 'locate'>(k: K, save: (v: ReturnType<Fake[K]>) => void) => { const f = (cam[k] as (...a: unknown[]) => ReturnType<Fake[K]>).bind(cam); (cam as unknown as Record<string, unknown>)[k] = (...a: unknown[]) => { const v = f(...a); save(v); return v; }; };
+  spy('thumb', (v) => { now.thumb = v; }); spy('look', (v) => { now.look = v; }); spy('locate', (v) => { (now.locate as unknown[]).push(v); });
+  for (const op of ['lock', 'forget', 'reset'] as const) { const f = (tr[op] as (...a: unknown[]) => void).bind(tr); let busy = false; (tr as unknown as Record<string, unknown>)[op] = (...a: unknown[]) => { if (!inside && !busy) ops.push({ op, a: structuredClone(a) }); busy = true; f(...a); busy = false; }; }
+  let inside = false;
+  const push = tr.push.bind(tr);
+  tr.push = (f, t) => {
+    now = { op: 'push', now: t, w: f.w, h: f.h, room: tr.room, locate: [] };
+    inside = true; const s = push(f, t); inside = false;
+    ops.push(JSON.parse(JSON.stringify({ ...now, out: { status: s.status, looked: s.looked, events: s.events, room: tr.room, darts: tr.darts.map((d) => [d.id, d.x, d.y, d.n, d.missed, d.told, d.hidden, !!d.fell, !!d.under]) } }, round)));
+    return s;
+  };
+  return tr;
+};
+afterAll(() => { if (process.env.RECORD) writeFileSync(new URL('../../android/core/src/test/resources/tracker.json.gz', import.meta.url), gzipSync(JSON.stringify(tape), { level: 9 })); });
 const rig = () => {
-  const cam = new Fake(), tr = new Tracker(cam), log: Event[] = [];
+  const cam = new Fake(), tr = record(new Tracker(cam), cam), log: Event[] = [];
   let now = 0;
   const run = (n = 8) => { for (let i = 0; i < n; i++) log.push(...tr.push({ data: new Uint8Array(0), w: 480, h: 480 }, (now += 150)).events); };
   const wave = () => { cam.noise = 1; run(4); cam.noise = 0; };
@@ -187,6 +220,44 @@ describe('darts that do not stay in the board', () => {
     r.run(40);
     for (let i = 0; i < 3; i++) { r.hand(6); r.run(14); }
     expect(r.log).toEqual([]);
+  });
+});
+
+describe('things that only look like darts', () => {
+  const ghost = tip(30, 90, 0.9), A = tip(0, 102), B = tip(-80, 0), C = tip(60, -60);
+  /** A board where the network always sees a dart that isn't there. */
+  const worn = (weak = false) => {
+    const r = rig(); const g = weak ? { ...ghost, conf: 0.45 } : ghost;
+    r.cam.real = []; r.cam.tips = weak ? [g] : []; r.tr.forget(); r.run(); r.log.length = 0; r.cam.tips = [g];
+    return { ...r, land: (...t: Tip[]) => { for (const q of t) { r.flick(); r.cam.real!.push(q); r.cam.tips.push(q); r.run(10); } }, take: () => { r.hand(); r.cam.real = []; r.cam.tips = [g]; } };
+  };
+  it('never counts a spot where the picture did not change', () => {
+    for (const weak of [false, true]) {
+      const r = worn(weak);
+      r.run(30); r.land(A, B, C); r.take(); r.run(12);
+      expect(names(r.log)).toEqual(['T20', '11', '2', 'cleared']);
+    }
+  });
+  it('still works when the light gets dimmer', () => {
+    const r = worn();
+    r.land(A); r.cam.light = 0.6; r.flick(); r.run(10); r.land(B); r.take(); r.run(12);
+    expect(names(r.log)).toEqual(['T20', '11', 'cleared']);
+  });
+  it('ends the turn when everything but a false dart is gone', () => {
+    const r = worn();
+    r.cam.real = [ghost]; r.land(A, B); // counted, because something really changed there
+    r.hand(); r.cam.real = [ghost]; r.cam.tips = [ghost]; r.run(40);
+    r.tr.room = 3; r.land(C);
+    const n = names(r.log);
+    expect(n.slice(0, 3).sort()).toEqual(['1', '11', 'T20']);
+    expect(n.slice(3)).toEqual(['cleared', '2']);
+  });
+  it('measures change where it happens', () => {
+    const c = new Change(paint([A]), paint([]));
+    expect(c.at(A.x, A.y)).toBeGreaterThan(30);
+    expect(c.at(B.x, B.y)).toBeLessThan(3);
+    expect(c.any()).toBe(true);
+    expect(new Change(paint([], 0.7), paint([])).any()).toBe(false);
   });
 });
 

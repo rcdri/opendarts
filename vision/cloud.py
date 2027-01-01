@@ -31,6 +31,7 @@ CARD, CORES = os.environ.get("CARD", "A10"), int(os.environ.get("CORES", 24))
 SETS = {
     "synth": dict(n=80000, args=["--seed", "11"]),
     "steep": dict(n=30000, args=["--seed", "12", "--min-tilt", "50", "--max-tilt", "80"]),
+    "worn": dict(n=60000, args=["--seed", "14", "--max-tilt", "76"]),
     "group": dict(n=30000, args=["--seed", "13", "--group", "14", "--darts", "3", "--max-tilt", "70"]),
 }
 SHARD = 2000
@@ -54,7 +55,7 @@ def shard(name: str, k: int):
 
 
 @app.function(image=learn, volumes={"/vol": vol}, gpu=CARD, cpu=CORES, memory=CORES * 2048, timeout=2 * 3600)
-def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, real_share: float, ramp: int, size: int, width: str):
+def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, real_share: float, ramp: int, size: int, width: str, teach: bool):
     files = sorted(f for f in os.listdir("/vol/data") if f.endswith(".tar") and (real_share or f != "deepdarts.tar"))
 
     def unpack(f):
@@ -67,16 +68,16 @@ def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, r
     sets = [x for f in files if f != "deepdarts.tar" for x in ("--synth", f"/tmp/d/{f[:-4]}/{f.split('-')[0]}")]
     real = ["--deepdarts", "/tmp/d/deepdarts/deepdarts", "--labels", "/tmp/d/deepdarts/labels.pkl", "--real-share", str(real_share)] if real_share and os.path.exists("/tmp/d/deepdarts") else []
     sh(sys.executable, "-u", "-m", "opendarts_vision.train", task, "--out", f"/vol/runs/{run}/{task}", *sets, *real, *(["--init", f"/vol/runs/{init}/{task}/last.pt"] if init else []),
-       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--size", str(size), *(["--width", width] if width else []), "--workers", str(os.cpu_count() * 3 // 2), "--threads", "3")
+       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--size", str(size), *(["--width", width] if width else []), *(["--teach"] if teach else []), "--workers", str(os.cpu_count() * 3 // 2), "--threads", "3")
     vol.commit()
 
 
 @app.local_entrypoint()
-def render():
-    for f in shard.starmap([(name, k) for name, s in SETS.items() for k in range(s["n"] // SHARD)]):
+def render(sets: str = ",".join(SETS)):
+    for f in shard.starmap([(name, k) for name in sets.split(",") for k in range(SETS[name]["n"] // SHARD)]):
         print(f)
 
 
 @app.local_entrypoint()
-def train(task: str = "tip", minutes: float = 30, run: str = "cloud", init: str = "", batch: int = 192, lr: float = 6e-3, real_share: float = 0, ramp: int = 0, size: int = 192, width: str = ""):
-    fit.remote(task, minutes, run, init, batch, lr, real_share, ramp, size, width)
+def train(task: str = "tip", minutes: float = 30, run: str = "cloud", init: str = "", batch: int = 192, lr: float = 6e-3, real_share: float = 0, ramp: int = 0, size: int = 192, width: str = "", teach: bool = False):
+    fit.remote(task, minutes, run, init, batch, lr, real_share, ramp, size, width, teach)

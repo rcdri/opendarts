@@ -54,6 +54,8 @@ private const val VISIT = 1500
 /** How long a dart has to be gone before it counts as fallen: after a brief flicker, and when a hand may be involved. */
 private const val GONE = 1500
 private const val GONE_HAND = 6000
+/** ... and when a hand took at least two of them and left something behind. */
+private const val GONE_MOST = 3000
 
 /** How close a spot is to the nearest scoring wire, in mm. */
 fun wireGap(x: Double, y: Double): Double {
@@ -74,6 +76,8 @@ class Tracker(private val eyes: Eyes) {
     var room = 3
     /** False when the numbers could not be read and only the way the board hangs says where the 20 is. */
     var read = true
+    /** Which way is up in the picture according to gravity, when the phone knows. */
+    var level: Up? = null
     /** Extra opinion from a second camera, refreshed from outside. */
     var merge: ((List<Tip>) -> List<Tip>)? = null
 
@@ -88,6 +92,11 @@ class Tracker(private val eyes: Eyes) {
     private var now = 0.0
     private var turnAt = 0.0
     private var blank = 0
+    /** The last stretch of movement that was more than a dart landing or dropping. */
+    private var hand = 0
+    /** The board without the darts of this turn. Only what differs from it can be a dart. */
+    private var base: ByteArray? = null
+    private var view: ByteArray? = null
     private var move = Motion(0, -1e9, -1e9, 0.0, armed = false, spent = true)
     /** Where the 20 was last seen, so a knocked phone finds the same rotation again. */
     private var up: Up? = null
@@ -96,6 +105,7 @@ class Tracker(private val eyes: Eyes) {
         this.h = h
         val c = at(h, 0.0, 0.0); val t = at(h, 0.0, 100.0); val n = hypot(t.x - c.x, t.y - c.y)
         up = Up((t.x - c.x) / n, (t.y - c.y) / n, sure || up?.sure == true)
+        base = null
         mask = null
         dirty = true
         bad = 0
@@ -146,7 +156,7 @@ class Tracker(private val eyes: Eyes) {
         eyes.setFrame(f)
         val events = mutableListOf<Event>()
         if (h == null) {
-            val q = eyes.locate(up) ?: return Step(Status.SEARCHING, events, false, emptyList())
+            val q = eyes.locate(up ?: level) ?: return Step(Status.SEARCHING, events, false, emptyList())
             read = q.read
             lock(q.h)
             events += Event.BoardFound
@@ -174,20 +184,41 @@ class Tracker(private val eyes: Eyes) {
             // the board is covered or the phone was knocked
             if (++bad >= 4) {
                 bad = 0
-                val again = eyes.locate(up)
+                val again = eyes.locate(up ?: level)
                 if (again != null) { lock(again.h); dirty = true } else { h = null; events += Event.Lost }
             }
             return done(true)
         }
         bad = 0
         if (q.moved > .6) { h = q.h; mask = null }
-        val tips = merge?.invoke(q.tips) ?: q.tips
+        view = q.view
+        val own = sift(q.tips); val tips = merge?.invoke(own) ?: own
         take(tips, events)
         return done(true, tips)
     }
 
+    /** Leaves out things that look like a dart but were there before anyone threw. */
+    private fun sift(tips: List<Tip>): List<Tip> {
+        val v = view ?: return tips; val b = base
+        if (b == null) {
+            // just started, or the camera moved: only clear darts count until the board has been seen empty
+            val t = if (darts.isNotEmpty()) tips else tips.filter { it.conf >= .5 && !it.hidden }
+            if (t.isEmpty() && darts.isEmpty()) base = v
+            return t
+        }
+        val c = Change(v, b)
+        val t = if (c.usual > 15) tips // the light changed too much to tell
+        else tips.filter { q -> darts.any { hypot(it.x - q.x, it.y - q.y) < 9 } || c.at(q.x, q.y) >= if (q.hidden || q.conf < .6) max(12.0, 2.6 * c.usual) else max(8.0, 2 * c.usual) }
+        if (t.isEmpty() && darts.isEmpty() && !c.any()) base = v // keep up with slow changes of the light
+        return t
+    }
+
+    /** The board is as good as empty. */
+    private fun clear(events: MutableList<Event>) { darts = emptyList(); empty = 0; turnAt = now; base = view; events += Event.Cleared }
+
     /** Match what we see now with what we already know. */
     private fun take(tips: List<Tip>, events: MutableList<Event>) {
+        if (!brief) hand = move.id
         class Match(val d: Seen, val t: Int, val r: Double)
         val pairs = darts.filter { !it.fell }.flatMap { d ->
             tips.mapIndexedNotNull { i, t ->
@@ -227,16 +258,21 @@ class Tracker(private val eyes: Eyes) {
 
         val here = darts.filter { it.told && !it.fell }
         if (tips.isEmpty() && here.isNotEmpty() && !(here.size == 1 && brief)) {
-            if (++empty >= 2) { darts = emptyList(); empty = 0; turnAt = now; events += Event.Cleared }
+            if (++empty >= 2) clear(events)
             return
         }
         empty = 0
         if (tips.isEmpty() && here.isEmpty() && room > 0 && move.armed && !move.spent && move.peak >= .1 && move.to - move.from >= VISIT && ++blank >= 2) {
             move.spent = true
             blank = 0
+            base = view
             events += Event.Visit
         }
         if (room > 0) tips.forEachIndexed { i, t -> if (i !in tt && darts.count { !it.told } < room) darts = darts + Seen(id++, t, move.id) }
+        for (d in here) if (d.missed > 0) hide(d)
+        // Someone took most of the darts out. What is left has been forgotten, or was never a dart.
+        val gone = here.filter { it.missed >= 3 && !it.under && it.seen < hand }
+        if (view != null && gone.isNotEmpty() && gone.size * 2 >= here.size && gone.all { now - it.since >= if (gone.size > 1) GONE_MOST else GONE_HAND }) return clear(events)
         for (d in here) if (d.missed > 0) missing(d, events)
         // announce the ones we are sure about: clear sightings straight away, close calls after a few more looks
         for (d in darts) {
@@ -249,14 +285,18 @@ class Tracker(private val eyes: Eyes) {
         }
     }
 
-    /** A dart we knew is not visible. Either a newer dart is in front of it, or it dropped out. */
-    private fun missing(d: Seen, events: MutableList<Event>) {
+    /** Is a dart we can't see behind a newer one? */
+    private fun hide(d: Seen) {
         d.under = darts.any { q ->
             if (q === d || q.fell || q.missed > 0 || q.born <= d.seen) return@any false
             val k = ((d.x - q.x) * q.ax + (d.y - q.y) * q.ay).coerceIn(0.0, 130.0) // closest point along its body
             hypot(d.x - q.x - k * q.ax, d.y - q.y - k * q.ay) < 24
         }
-        if (d.under || d.missed < 3 || now - d.since < (if (d.seen != move.id && brief) GONE else GONE_HAND)) return
+    }
+
+    /** A dart we knew is not visible, and nothing is in front of it: it dropped out. */
+    private fun missing(d: Seen, events: MutableList<Event>) {
+        if (d.under || d.missed < 3 || now - d.since < (if (d.seen >= hand && d.seen != move.id) GONE else GONE_HAND)) return
         d.fell = true
         events += Event.Fell(d.id, d.dart)
     }

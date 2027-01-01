@@ -45,7 +45,7 @@ class TrackerTest {
             val tr = Tracker(object : Eyes {
                 override fun setFrame(f: Frame) {}
                 override fun thumb(w: Int, h: Int): ByteArray = Base64.getDecoder().decode(now.text("thumb"))
-                override fun look(h: M3): Look = now["look"]!!.jsonObject.let { q -> Look(q["tips"]!!.jsonArray.map { it.jsonObject }.map { Tip(it.num("x"), it.num("y"), it.num("conf"), it.num("ax"), it.num("ay"), it.yes("hidden")) }, q["H"].m3(), q.num("agree"), q.num("moved")) }
+                override fun look(h: M3): Look = now["look"]!!.jsonObject.let { q -> Look(q["tips"]!!.jsonArray.map { it.jsonObject }.map { Tip(it.num("x"), it.num("y"), it.num("conf"), it.num("ax"), it.num("ay"), it.yes("hidden")) }, q["H"].m3(), q.num("agree"), q.num("moved"), q["view"]?.jsonPrimitive?.content?.let { Base64.getDecoder().decode(it) }) }
                 override fun locate(up: Up?): Found? = (now["locate"]!!.jsonArray[tries++] as? JsonObject)?.let { Found(it["H"].m3(), it.num("margin"), it.yes("read")) }
             })
             ops.jsonArray.forEachIndexed { i, o ->

@@ -21,8 +21,8 @@ class Frame(val data: ByteBuffer, val w: Int, val h: Int, val stride: Int = 4 * 
 
 /** Board mm. [ax], [ay] point along the board from the tip towards the flight (0, 0 when unknown). [hidden] tips were inferred from the dart's body. */
 data class Tip(val x: Double, val y: Double, val conf: Double, val ax: Double = 0.0, val ay: Double = 0.0, val hidden: Boolean = false) { val dart get() = hit(x, y) }
-/** [agree] is the share of wires that were where they should be, and [moved] how far the board slipped, in mm. */
-class Look(val tips: List<Tip>, val h: M3, val agree: Double, val moved: Double)
+/** [agree] is the share of wires that were where they should be, [moved] how far the board slipped, in mm, and [view] a small picture of it. */
+class Look(val tips: List<Tip>, val h: M3, val agree: Double, val moved: Double, val view: ByteArray? = null)
 /** [read] says whether the printed numbers had a say, or only the way the board hangs. */
 class Found(val h: M3, val margin: Double, val read: Boolean)
 /** Direction of the 20 in the picture. [sure] when a person confirmed it. */
@@ -48,7 +48,9 @@ private val LOOK_INV: M3 = doubleArrayOf(520 / 256.0, 0.0, -260.0, 0.0, -520 / 2
 /** Weakest score map peak worth asking the bodies about. */
 private const val LOW = .08
 /** Weight of votes needed to believe in a tip that is out of sight. */
-private const val HIDDEN = 6.0
+private const val HIDDEN = 18.0
+/** ... and only on the scoring part of the board, in flattened pixels, because anywhere else it scores nothing. */
+private const val REACH = 196.0
 
 /** Not safe to use from two threads at once. */
 class Detector(board: ByteArray, tip: ByteArray, number: ByteArray, var thresh: Double = .35) : Eyes {
@@ -125,10 +127,11 @@ class Detector(board: ByteArray, tip: ByteArray, number: ByteArray, var thresh: 
 
     /** One look at the board: tips in board mm, and its position with any small slip corrected. */
     override fun look(h: M3): Look {
-        val n = CROP; val plane = n * n; var q: Alignment? = null
+        val n = CROP; val plane = n * n; var q: Alignment? = null; var small: ByteArray? = null
         val (t, body) = tipNet.run(n, n) { p ->
             warp(mul(h, RECT_INV), p, n, 1)
             Native.get(p, flatCopy)
+            small = view(flatCopy)
             q = Align.align(flatCopy, doubleArrayOf(4.0, 3.0))
             Native.put(p + 12L * plane, ideal)
         }
@@ -138,7 +141,7 @@ class Detector(board: ByteArray, tip: ByteArray, number: ByteArray, var thresh: 
             val p = at(toMm, d.x, d.y); val e = at(toMm, d.x + d.ax * 20, d.y + d.ay * 20); val l = hypot(e.x - p.x, e.y - p.y)
             d.copy(x = p.x, y = p.y, ax = if (l > 1e-6) (e.x - p.x) / l else 0.0, ay = if (l > 1e-6) (e.y - p.y) / l else 0.0)
         }
-        return Look(tips, if (ok) unit(mul(h, a.g)) else h, a.agree, if (ok) hypot(a.g[2], a.g[5]) else 0.0)
+        return Look(tips, if (ok) unit(mul(h, a.g)) else h, a.agree, if (ok) hypot(a.g[2], a.g[5]) else 0.0, small)
     }
 
     /**
@@ -229,7 +232,7 @@ fun decode(t: Tensor, body: Tensor, thresh: Double): List<Tip> {
     tips.forEach(::claim)
     // bodies whose tip nobody saw: a tight bundle of votes with no tip nearby
     for (r in 0 until 3) {
-        val f = votes.filter { it.free }
+        val f = votes.filter { it.free && hypot(it.x - CROP / 2, it.y - CROP / 2) < REACH }
         if (f.sumOf { it.w } < HIDDEN) break
         var best = 0.0; var c = f[0]
         for (i in f.indices step max(1, f.size / 80)) { val m = f.sumOf { if (hypot(it.x - f[i].x, it.y - f[i].y) < 7) it.w else 0.0 }; if (m > best) { best = m; c = f[i] } }

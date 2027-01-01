@@ -15,8 +15,26 @@ from . import data, real
 from .nets import BoardNet, NumberNet, TipNet, tips_fine
 
 
-def tip_loss(out, b):
-    (t, d), (_, heat, keep, off, om, bm, bv, bw, has) = out, b
+@torch.no_grad()
+def teach(d, tips, has):
+    """Photos come without an outline of each dart, but every dart part has to point at a labelled tip. So let the averaged
+    network mark the darts, keep what points at a tip, and call the rest a mistake. Returns target, votes and weight."""
+    n = d.shape[-1]
+    p, v = torch.sigmoid(d[:, :1].float()), d[:, 1:].float() * 32
+    c = (torch.arange(n, device=d.device) + .5) * 4
+    at = torch.stack(torch.meshgrid(c, c, indexing="xy"))[None]
+    to = at + v
+    g = (to / (2 * n) - 1).permute(0, 2, 3, 1)  # -1 to 1 across the crop
+    tip = F.grid_sample(tips, g, mode="nearest", padding_mode="border", align_corners=False)
+    inside = (g.abs() < .97).all(3)[:, None]
+    good = (tip - to).norm(dim=1, keepdim=True) < 9 + .15 * v.norm(dim=1, keepdim=True)
+    on = p > .5
+    w = torch.where(on, torch.where(good, 1.0, inside * 1.0), (p < .1) * 1.0) * (~has)[:, None, None, None]
+    return (on & good).float(), (tip - at) / 32, w
+
+
+def tip_loss(out, b, guide=None):
+    (t, d), (_, heat, keep, off, om, bm, bv, bw, has, tips) = out, b
     t = tips_fine(t.float())
     p = torch.sigmoid(t[:, :1]).clamp(1e-5, 1 - 1e-5)
     pos = (heat == 1).float()
@@ -30,6 +48,11 @@ def tip_loss(out, b):
     l_body = bl.sum() / (bm * has).sum().clamp(min=1)
     nd = bw.sum().clamp(min=1)
     l_vote = (F.smooth_l1_loss(d[:, 1:], bv, reduction="none", beta=.1) * bw).sum() / nd
+    if guide is not None:
+        y, v, w = teach(guide, tips, b[8] > 0)
+        bl = -(y * (1 - bp) ** 2 * bp.log() + (1 - y) * bp ** 2 * (1 - bp).log()) * w
+        l_body = l_body + .5 * bl.sum() / (y * w).sum().clamp(min=50)
+        l_vote = l_vote + .5 * (F.smooth_l1_loss(d[:, 1:], v, reduction="none", beta=.1) * y * w).sum() / (y * w).sum().clamp(min=50)
     return l_heat + 2 * l_off + 2 * l_body + l_vote, dict(body=l_body.item(), vote=l_vote.item(), heat=l_heat.item(), off=l_off.item())
 
 
@@ -64,6 +87,7 @@ def main():
     p.add_argument("--size", type=int, default=192)
     p.add_argument("--focus", type=float, default=.85, help="share of crops placed around a dart")
     p.add_argument("--ramp", type=int, default=0, help="camera damage builds up over this many samples")
+    p.add_argument("--teach", action="store_true", help="learn dart bodies from photos too; needs --init with a network that knows rendered ones")
     p.add_argument("--width", help="layer sizes of the dart finder, such as 16,32,56,96,128")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
@@ -109,7 +133,12 @@ def main():
         if a.task == "number":
             x = x.flatten(0, 1)
         net.train()
-        l, m = loss(net(x.to(memory_format=torch.channels_last)), b)
+        x = x.to(memory_format=torch.channels_last)
+        more = ()
+        if a.teach and a.task == "tip" and rl:
+            with torch.no_grad():
+                more = (ema(x)[1],)
+        l, m = loss(net(x), b, *more)
         opt.zero_grad()
         l.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 10)

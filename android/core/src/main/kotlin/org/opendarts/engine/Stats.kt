@@ -52,3 +52,24 @@ fun grouping(turns: List<List<Dart>>): Grouping? {
     }
     return if (dof < 6) null else Grouping(n, sqrt(sx / dof), sqrt(sy / dof))
 }
+
+/** One player's numbers over all saved matches. [trend] is the average of each X01 match with its date, oldest first. */
+class Report(val x01: X01Stats?, val trend: List<Pair<Long, Double>>, val where: List<Dart>, val group: Grouping?, val best: Spot?, val won: Int, val played: Int)
+
+/** [matches] are newest first, as they are kept. */
+fun report(matches: List<Match>, id: String): Report {
+    val visits = mutableListOf<Visit>(); val trend = mutableListOf<Pair<Long, Double>>(); val darts = mutableListOf<Dart>(); val turns = mutableListOf<List<Dart>>(); var won = 0; var played = 0
+    for (m in matches.asReversed()) {
+        val i = m.players.indexOfFirst { it.id == id }
+        if (i < 0) continue
+        val g = replay(m)
+        if (m.players.size > 1) { played++; if (g.winner == i) won++ }
+        if (m.game == "x01") { val v = g.p[i].visits; val off = (visits.maxOfOrNull { it.leg } ?: -1) + 1; visits += v.map { it.copy(leg = it.leg + off) }; if (v.isNotEmpty()) trend += m.at to X01Stats(v).avg }
+        // darts thrown at the same target in the same turn tell how close together this player throws
+        var key: Any? = null; var t = mutableListOf<Dart>()
+        for (d in dartsOf(m)) { if (d.p != i) continue; darts += d.d; val k = d.round to d.aim; if (k != key) { if (t.isNotEmpty()) turns += t; t = mutableListOf(); key = k }; t += d.d }
+        if (t.isNotEmpty()) turns += t
+    }
+    val g = grouping(turns.takeLast(150))
+    return Report(if (visits.isEmpty()) null else X01Stats(visits), trend.takeLast(30), darts.filter { it.x != null }.takeLast(400), g, g?.let { bestAim(it.sigma) }, won, played)
+}

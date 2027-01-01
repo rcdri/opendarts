@@ -4,7 +4,8 @@
 
 Everything is measured from the raw photo: find the board, work out its rotation, find the darts, add up the score.
 `score` is the share of photos with darts whose total is exactly right, the measure the DeepDarts paper reports as PCS.
-Empty boards are counted separately.
+Empty boards are counted separately. The board-only photos of dartscribe ("ds-board") have darts nobody labelled, so they only
+tell whether the board is found.
 """
 import argparse
 import json
@@ -89,7 +90,7 @@ def one(it):
 
 def table(rs, name):
     """Photos without darts are easy to get right, so they never count towards the score. They only show false alarms."""
-    R, E = [r for r in rs if r["n"]], [r for r in rs if not r["n"]]
+    R, E = [r for r in rs if r["n"]], [r for r in rs if not r["n"] and r["src"] != "ds-board"]
     D = [d for r in R for d in r["darts"]]
     e = [d["err"] for d in D if d["err"] is not None]
     f = lambda a: f"{100 * np.mean(a):5.1f}%" if len(a) else "   - "
