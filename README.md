@@ -43,7 +43,7 @@ If it ever gets a dart wrong, tap that dart and then tap where it really landed.
 What it does by itself:
 
 - **You take your darts out:** the next player is up. Any dart it never saw missed the board and counts as 0.
-- **All three missed:** nothing is in the board, but it sees you come to fetch them and counts three misses.
+- **All three missed:** with nothing in the board it can't tell you from someone walking past, so it asks. Press Skip.
 - **A dart falls out before you fetch it:** its points are taken away again. A dart that is only hidden behind another one keeps them.
 - **The numbers on your board are worn or missing:** it goes by the ones it can read. With none left it takes the top as 20, tells you, and one tap turns it.
 

@@ -197,13 +197,13 @@ describe('darts that do not stay in the board', () => {
   });
   it('sees someone fetching darts from the floor as a turn of misses, once', () => {
     const r = rig();
-    r.run(40); r.hand(); r.run(30);
+    r.run(70); r.hand(); r.run(30);
     expect(names(r.log)).toEqual(['visit']);
   });
   it('ends the turn when the last dart had fallen out and someone comes to fetch them', () => {
     const r = rig();
     land(r, A);
-    r.flick(); r.cam.tips = []; r.run(30);
+    r.flick(); r.cam.tips = []; r.run(70);
     r.hand(); r.run(10);
     expect(names(r.log)).toEqual(['T20', 'fell', 'visit']);
   });
@@ -213,6 +213,17 @@ describe('darts that do not stay in the board', () => {
     r.hand(); r.cam.tips = []; r.run(6);
     r.tr.room = 3; r.tr.reset(true); // the app starts the next turn
     r.hand(); r.run(10); r.hand(); r.run(10);
+    expect(names(r.log).slice(3)).toEqual(['cleared']);
+  });
+  it('does not count the hand that takes the darts out as the next player fetching theirs', () => {
+    const r = rig();
+    land(r, A, B, C); r.run(40);
+    r.hand(); r.cam.tips = []; r.run(3); r.hand(2); r.run(1);
+    if (names(r.log).at(-1) !== 'cleared') r.run(2);
+    expect(names(r.log).at(-1)).toBe('cleared');
+    r.tr.room = 3; r.tr.reset(true); // the app starts the next turn
+    for (let i = 0; i < 6; i++) { r.hand(3); r.run(3); } // the same hand is still busy
+    r.run(20); r.hand(20); r.run(10); // and someone walks past a few seconds later
     expect(names(r.log).slice(3)).toEqual(['cleared']);
   });
   it('does not mistake a throwing arm for a visit', () => {
@@ -259,6 +270,13 @@ describe('things that only look like darts', () => {
     r.cam.tips = [ghost]; r.run(4);
     r.flick(); r.cam.real = [A, { ...stray, x: -14 }]; r.cam.tips = [ghost, faint, { ...stray, x: -14, conf: 0.18 }]; r.run(12);
     expect(names(r.log)).toEqual(['T20']);
+  });
+  it('does not score the hand that takes the darts out', () => {
+    const r = worn(), paw = tip(-40, -90, 0.45);
+    r.land(A, B); // the third one missed
+    r.hand(); r.cam.real = [A, paw]; r.cam.tips = [ghost, A, paw]; r.run(12); // one dart is out, and a hand rests on the board
+    r.take(); r.run(12);
+    expect(names(r.log)).toEqual(['T20', '11', 'cleared']);
   });
   it('measures change where it happens', () => {
     const c = new Change(paint([A]), paint([]));

@@ -40,10 +40,13 @@ export class Change {
     return near.sort((a, b) => b - a).slice(0, 5).reduce((a, b) => a + b, 0) / 5;
   }
   /** Is there anything new that could be a dart? */
-  any(): boolean {
+  any(): boolean { return this.count()[0] >= 4; }
+  /** How much of the board looks different, from 0 to 1. */
+  share(): number { const [n, all] = this.count(); return n / all; }
+  private count(): [number, number] {
     const c = CROP / VIEW, lim = Math.max(24, 5 * this.usual);
-    let n = 0;
-    for (let i = 0; i < this.d.length; i++) if (this.d[i] > lim && Math.hypot(((i % VIEW) + 0.5) * c - CROP / 2, (Math.floor(i / VIEW) + 0.5) * c - CROP / 2) < 185 * MM) n++;
-    return n >= 4;
+    let n = 0, all = 0;
+    for (let i = 0; i < this.d.length; i++) if (Math.hypot(((i % VIEW) + 0.5) * c - CROP / 2, (Math.floor(i / VIEW) + 0.5) * c - CROP / 2) < 185 * MM) { all++; if (this.d[i] > lim) n++; }
+    return [n, all];
   }
 }

@@ -46,8 +46,9 @@ class Change(now: ByteArray, base: ByteArray) {
         return near.sortedDescending().take(5).sum() / 5
     }
     /** Is there anything new that could be a dart? */
-    fun any(): Boolean {
-        val lim = max(24.0, 5 * usual)
-        return d.indices.count { d[it] > lim && hypot((it % VIEW + .5) * C - CROP / 2, (it / VIEW + .5) * C - CROP / 2) < 185 * MM } >= 4
-    }
+    fun any() = count() >= 4
+    /** How much of the board looks different, from 0 to 1. */
+    fun share() = count().toDouble() / d.indices.count(::inside)
+    private fun count(): Int { val lim = max(24.0, 5 * usual); return d.indices.count { d[it] > lim && inside(it) } }
+    private fun inside(i: Int) = hypot((i % VIEW + .5) * C - CROP / 2, (i / VIEW + .5) * C - CROP / 2) < 185 * MM
 }

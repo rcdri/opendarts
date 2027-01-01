@@ -42,11 +42,17 @@ class TableTest {
         t.undoLast()
         assertEquals(0, t.game!!.cur); assertEquals(1, t.game!!.turn.size); assertEquals("", t.note)
     }
-    @Test fun goingToTheBoardWithoutAHitIsNoScore() {
-        val t = table(); t.seen(listOf(Event.Visit))
-        assertEquals(1, t.game!!.cur); assertEquals("No score", said.single()); assertEquals(501, t.game!!.p[0].rem)
+    @Test fun aTurnWithoutAnyDartIsNeverEndedByItself() {
+        val t = table(); t.seen(listOf(Event.Visit)) // three misses, or someone walking past
+        assertEquals(0, t.game!!.cur); assertEquals(emptyList(), said.toList()); assertEquals("No darts seen. If Ana missed all three, press Skip.", t.note)
         t.land(t20, t20, t20); t.seen(listOf(Event.Visit)) // the turn is complete, so this is someone having a look
+        assertEquals(0, t.game!!.cur)
+        t.seen(listOf(Event.Cleared)); t.seen(listOf(Event.Visit, Event.Visit)) // the next player is not skipped
         assertEquals(1, t.game!!.cur)
+    }
+    @Test fun goingToTheBoardAfterADartFellOutEndsTheTurn() {
+        val t = table(); val (a) = t.land(t20); t.seen(listOf(Event.Fell(a, t20), Event.Visit))
+        assertEquals(1, t.game!!.cur); assertEquals(501, t.game!!.p[0].rem)
     }
     @Test fun aCorrectionByHandStays() {
         val t = table(); val (a) = t.land(s5)

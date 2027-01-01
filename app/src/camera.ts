@@ -85,7 +85,8 @@ function step(m: Extract<FromWorker, { t: 'step' }>) {
       if (!g || !mt || !settings.value.autoNext || g.over || mt.players[g.cur].bot || !mine(mt.players[g.cur].id) || editing.value !== null) continue;
       if (e.t === 'cleared' ? !g.turn.length : g.turnDone) continue;
       const left = g.turnDone ? 0 : perTurn(rules.value!, g) - g.turn.length, who = mt.players[g.cur].name;
-      if (!g.turn.length) preface('No score');
+      // with no dart seen all turn this may just be someone walking past, so the player decides
+      if (!g.turn.length) { tell(`No darts seen. If ${who} missed all three, press Skip.`); continue; }
       next();
       say();
       tell(left ? `${who}: ${left === 1 ? 'one dart' : `${left} darts`} missed the board and count${left === 1 ? 's' : ''} as 0. Undo if that is wrong.` : '');

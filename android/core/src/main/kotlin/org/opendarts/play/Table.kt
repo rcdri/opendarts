@@ -119,12 +119,15 @@ class Table(private val say: (String) -> Unit = {}, private val changed: () -> U
     }
     private fun total() { val g = game; speak(if (g != null && g.turnDone && !g.over) "${g.turn.sumOf { it.points }}" else "") }
 
-    /** The darts were taken out, or someone went to the board and came back without any. */
+    /**
+     * The darts were taken out, or someone went to the board and came back without any. With no dart seen all turn that someone may
+     * just be walking past, so then the player decides.
+     */
     private fun leave(cleared: Boolean) {
         val m = match ?: return; val g = game ?: return
         if (!autoNext || g.over || !watching(m, g) || (if (cleared) g.turn.isEmpty() else g.turnDone)) return
         val left = if (g.turnDone) 0 else PER_TURN - g.turn.size; val who = m.players[g.cur].name
-        if (g.turn.isEmpty()) first = "No score"
+        if (g.turn.isEmpty()) return tell("No darts seen. If $who missed all three, press Skip.")
         next()
         speak("")
         tell(if (left == 0) "" else "$who: ${if (left == 1) "one dart missed the board and counts" else "$left darts missed the board and count"} as 0. Undo if that is wrong.")

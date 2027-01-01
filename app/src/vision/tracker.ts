@@ -51,6 +51,10 @@ const BRIEF = 650, SMALL = 0.12, VISIT = 1500;
 const GONE = 1500, GONE_HAND = 6000;
 /** ... and when a hand took at least two of them and left something behind. */
 const GONE_MOST = 3000;
+/** Nobody walks back, throws three darts and comes to fetch them faster than this. */
+const TURN = 10000;
+/** A dart changes less of the board than this, a hand in front of it usually more. */
+const COVER = 0.06;
 /** From here on a sighting is trusted without knowing where the picture changed. */
 const SURE = 0.35;
 
@@ -116,7 +120,7 @@ export class Tracker {
   /** Forget all darts, for example after an undo or a manual "next". */
   reset(keepDarts = false) {
     this.darts = keepDarts ? this.darts.filter((d) => !d.fell) : [];
-    this.turnAt = this.now;
+    this.turnAt = this.now; this.move.spent = true;
     this.blank = 0;
     this.empty = 0;
     this.dirty = true;
@@ -167,7 +171,7 @@ export class Tracker {
       this.dirty = true;
       this.blank = 0;
       const v = this.move;
-      if (now - v.to > 500) this.move = { id: v.id + 1, from: now, to: now, peak: m, armed: now - this.turnAt > 5000 && now - v.to > VISIT, spent: false };
+      if (now - v.to > 500) this.move = { id: v.id + 1, from: now, to: now, peak: m, armed: now - this.turnAt > TURN && now - v.to > VISIT, spent: false };
       else { v.to = now; v.peak = Math.max(v.peak, m); }
       return done('moving');
     }
@@ -218,7 +222,7 @@ export class Tracker {
 
   /** The board is as good as empty. */
   private clear(events: Event[]) {
-    this.darts = []; this.empty = 0; this.turnAt = this.now; this.base = this.view ?? null;
+    this.darts = []; this.empty = 0; this.turnAt = this.now; this.move.spent = true; this.base = this.view ?? null;
     events.push({ t: 'cleared' });
   }
 
@@ -299,6 +303,9 @@ export class Tracker {
   private likely(fresh: Tip[]): Tip[] {
     const c = this.before && this.view ? new Change(this.view, this.before) : null;
     if (!c) return fresh.filter((t) => t.hidden || t.conf >= SURE);
+    const hand = !this.brief();
+    // while someone is taking darts out nothing new lands, and a hand can look like a dart
+    if (hand && (c.share() > COVER || this.darts.some((d) => d.told && !d.fell && d.missed && !d.under))) return [];
     const lim = Math.max(12, 2.5 * c.usual);
     let n = this.darts.filter((d) => d.born === this.move.id).length;
     return fresh.map((t) => { const inside = Math.hypot(t.x, t.y) < R.d1 + 3, k = c.at(t.x, t.y) / lim; return { t, inside, k, s: t.conf * (inside ? 1 : 0.5) * Math.min(1, k / 1.5) }; })
@@ -306,7 +313,7 @@ export class Tracker {
       .filter(({ t, inside, k }) => {
         // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
         const need = k < 1 ? (inside ? 0.8 : 2) : n ? 0.5 : !inside ? 0.3 : k < 1.5 ? 0.2 : 0;
-        if (t.conf < need) return false;
+        if (t.conf < Math.max(need, hand ? SURE : 0)) return false;
         n++;
         return true;
       }).map((q) => q.t);

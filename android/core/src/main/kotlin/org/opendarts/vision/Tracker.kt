@@ -56,6 +56,10 @@ private const val GONE = 1500
 private const val GONE_HAND = 6000
 /** ... and when a hand took at least two of them and left something behind. */
 private const val GONE_MOST = 3000
+/** Nobody walks back, throws three darts and comes to fetch them faster than this. */
+private const val TURN = 10000
+/** A dart changes less of the board than this, a hand in front of it usually more. */
+private const val COVER = .06
 /** From here on a sighting is trusted without knowing where the picture changed. */
 private const val SURE = .35
 
@@ -122,7 +126,7 @@ class Tracker(private val eyes: Eyes) {
     /** Forget all darts, for example after an undo or a manual "next". */
     fun reset(keepDarts: Boolean = false) {
         darts = if (keepDarts) darts.filter { !it.fell } else emptyList()
-        turnAt = now
+        turnAt = now; move.spent = true
         blank = 0
         empty = 0
         dirty = true
@@ -172,7 +176,7 @@ class Tracker(private val eyes: Eyes) {
             dirty = true
             blank = 0
             val v = move
-            if (now - v.to > 500) move = Motion(v.id + 1, now, now, m, now - turnAt > 5000 && now - v.to > VISIT, false)
+            if (now - v.to > 500) move = Motion(v.id + 1, now, now, m, now - turnAt > TURN && now - v.to > VISIT, false)
             else { v.to = now; v.peak = max(v.peak, m) }
             return Step(Status.MOVING, events, false, emptyList())
         }
@@ -221,7 +225,7 @@ class Tracker(private val eyes: Eyes) {
     }
 
     /** The board is as good as empty. */
-    private fun clear(events: MutableList<Event>) { darts = emptyList(); empty = 0; turnAt = now; base = view; events += Event.Cleared }
+    private fun clear(events: MutableList<Event>) { darts = emptyList(); empty = 0; turnAt = now; move.spent = true; base = view; events += Event.Cleared }
 
     /** Match what we see now with what we already know. */
     private fun take(tips: List<Tip>, events: MutableList<Event>) {
@@ -299,13 +303,16 @@ class Tracker(private val eyes: Eyes) {
     private fun likely(fresh: List<Tip>): List<Tip> {
         val v = view; val b = before
         if (v == null || b == null) return fresh.filter { it.hidden || it.conf >= SURE }
-        val c = Change(v, b); val lim = max(12.0, 2.5 * c.usual)
+        val c = Change(v, b); val hand = !brief
+        // while someone is taking darts out nothing new lands, and a hand can look like a dart
+        if (hand && (c.share() > COVER || darts.any { it.told && !it.fell && it.missed > 0 && !it.under })) return emptyList()
+        val lim = max(12.0, 2.5 * c.usual)
         class Guess(val t: Tip) { val inside = hypot(t.x, t.y) < R.D1 + 3; val k = c.at(t.x, t.y) / lim; val s = t.conf * (if (inside) 1.0 else .5) * min(1.0, k / 1.5) }
         var n = darts.count { it.born == move.id }
         return fresh.map(::Guess).sortedByDescending { it.s }.filter { g ->
             // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
             val need = if (g.k < 1) (if (g.inside) .8 else 2.0) else if (n > 0) .5 else if (!g.inside) .3 else if (g.k < 1.5) .2 else 0.0
-            (g.t.conf >= need).also { if (it) n++ }
+            (g.t.conf >= max(need, if (hand) SURE else 0.0)).also { if (it) n++ }
         }.map { it.t }
     }
 
