@@ -3,7 +3,8 @@
   python -m opendarts_vision.evaluate --models runs/final --deepdarts DIR --labels labels.pkl [--dartscribe DIR] [--synth DIR]
 
 Everything is measured from the raw photo: find the board, work out its rotation, find the darts, add up the score.
-`score` is the share of photos whose total is exactly right, the measure the DeepDarts paper reports as PCS.
+`score` is the share of photos with darts whose total is exactly right, the measure the DeepDarts paper reports as PCS.
+Empty boards are counted separately.
 """
 import argparse
 import json
@@ -86,11 +87,13 @@ def one(it):
 
 
 def table(rs, name):
-    D = [d for r in rs for d in r["darts"]]
+    """Photos without darts are easy to get right, so they never count towards the score. They only show false alarms."""
+    R, E = [r for r in rs if r["n"]], [r for r in rs if not r["n"]]
+    D = [d for r in R for d in r["darts"]]
     e = [d["err"] for d in D if d["err"] is not None]
     f = lambda a: f"{100 * np.mean(a):5.1f}%" if len(a) else "   - "
-    print(f"{name:26s} photos {len(rs):5d}  board {f([r['found'] and not r['turned'] for r in rs])}  score {f([r['total'] for r in rs])}  darts found {f([d['hit'] for d in D])}  right bed {f([d['same'] for d in D])}  "
-          f"extra/photo {np.mean([r['extra'] for r in rs]):.3f}  tip error {np.median(e) if e else 0:.2f} mm", flush=True)
+    print(f"{name:26s} photos {len(R):5d}  board {f([r['found'] and not r['turned'] for r in rs])}  score {f([r['total'] for r in R])}  darts found {f([d['hit'] for d in D])}  right bed {f([d['same'] for d in D])}  "
+          f"extra/photo {np.mean([r['extra'] for r in R]) if R else 0:.3f}  tip error {np.median(e) if e else 0:.2f} mm" + (f"  | empty boards {len(E)}, seen as empty {f([r['found'] and not r['extra'] for r in E])}" if E else ""), flush=True)
 
 
 def main():

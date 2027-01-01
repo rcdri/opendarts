@@ -31,7 +31,8 @@ function Overlay({ H, size, edit, darts, tips }: { H: M3; size: [number, number]
   );
 }
 
-const turnBy = (k: number) => cam.H.value && relock(mul(cam.H.value, rot((18 * k * Math.PI) / 180)));
+/** Two sectors at a time: the colours already rule out everything in between. */
+const turnBy = (k: number) => cam.H.value && relock(mul(cam.H.value, rot((36 * k * Math.PI) / 180)));
 
 function Live() {
   const box = useRef<HTMLDivElement>(null), [edit, setEdit] = useState(false), [list, setList] = useState<MediaDeviceInfo[]>([]);
