@@ -65,7 +65,7 @@ def test_votes_find_a_hidden_tip():
     d[1:] = 0
     for k in range(4, 18):  # a shaft running away from (200, 200)
         x, y = 50 + k, 50 - k
-        for o in (0, 1):
+        for o in range(-1, 3):
             d[:, y, x + o] = [5, (200 - (x + o + .5) * 4) / 32, (200 - (y + .5) * 4) / 32]
     tips, conf = p.decode(t, d)
     assert len(tips) == 1 and np.hypot(*(tips[0] - 200)) < 1

@@ -1,0 +1,52 @@
+# Builds the Android app and puts it on the Releases page.
+# Either push a tag such as v1.2.3, or open Actions > release > Run workflow and type the version.
+name: release
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+    inputs:
+      version: { description: "Version, such as 1.2.3", required: true }
+permissions: { contents: write }
+concurrency: { group: release, cancel-in-progress: false }
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      WANTED: ${{ inputs.version || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          v="${WANTED#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$ ]] || { echo "::error::'$v' is not a version like 1.2.3"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci && npm test && npm run build # the scoreboard for browsers, packed into the phone app
+        working-directory: app
+      # Optional: add the secrets KEYSTORE (the file in base64), KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD to sign with
+      # your own key. Without them the shared key from the repository is used.
+      - name: Use your own signing key
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE" ] || exit 0
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
+          mkdir -p ~/.gradle
+          printf 'opendarts.keystore=%s\nopendarts.keystore.password=%s\nopendarts.key=%s\nopendarts.key.password=%s\n' \
+            "$RUNNER_TEMP/release.keystore" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" >> ~/.gradle/gradle.properties
+      - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease -Popendarts.version="$VERSION" --console=plain
+        working-directory: android
+      - name: Publish
+        run: |
+          mv android/app/build/outputs/apk/release/app-release.apk "opendarts-$VERSION.apk"
+          sha256sum "opendarts-$VERSION.apk" | tee "opendarts-$VERSION.apk.sha256"
+          gh release view "v$VERSION" > /dev/null 2>&1 || gh release create "v$VERSION" --target "$GITHUB_SHA" --title "opendarts $VERSION" --generate-notes
+          gh release upload "v$VERSION" "opendarts-$VERSION.apk" "opendarts-$VERSION.apk.sha256" --clobber

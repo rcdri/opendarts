@@ -1,14 +1,18 @@
 # opendarts
 
-Free, open source darts scoring that runs in your phone's browser. Point the phone at the board and throw. It works out where every dart landed, keeps score, and calls it out.
+Free, open source darts scoring with your phone's camera. Point the phone at the board and throw. It works out where every dart landed, keeps score, and calls it out.
 
-- **Scores by camera.** Any phone with a browser, any steel tip board with a standard face, from almost any angle. Nothing is uploaded: the pictures never leave the phone.
+**Android:** download the APK from [Releases](https://github.com/rcdri/opendarts/releases) and open it on your phone. Works on Android 6 and later.
+
+**iPhone, laptop, TV:** use the web version, which has the same games and the same scoring. See [Run it yourself](#run-it-yourself).
+
+- **Scores by camera.** Old and cheap phones included, any steel tip board with a standard face, from almost any angle. Nothing is uploaded: the pictures never leave the phone.
 - **22 games.** X01 with legs and sets, five kinds of cricket, Killer, Shanghai, Bob's 27, Halve-It, Golf, checkout drills and more.
 - **Bots for every game**, from first timer to world champion.
 - **Readable from the line.** The score fills the top of the screen in the colour of whoever is throwing.
 - **Second screen and second camera.** Show the score on a TV or tablet, play someone in another house, or let two phones watch the same board so darts cannot hide.
 - **Stats that help.** Averages, checkouts, a map of where your darts land, and the best spot to aim for with your own spread.
-- **Works offline**, installs to the home screen, no account, no ads.
+- **Works offline**, no account, no ads.
 
 No board handy? Press "Watch it score" on the home screen. It plays rendered pictures through the real scoring code.
 
@@ -31,6 +35,18 @@ Undo takes back any of these.
 
 ## Run it yourself
 
+### The Android app
+
+You need a Java development kit (17 or later) and the [Android SDK](https://developer.android.com/studio).
+
+```sh
+cd android && ./gradlew :app:installDebug     # with a phone plugged in
+```
+
+To publish a release, push a tag such as `v1.2.3`, or run the `release` workflow on GitHub and type the version. It tests the app, builds the APK and puts it on the Releases page.
+
+### The web version
+
 You need [Node](https://nodejs.org) 22 or later.
 
 ```sh
@@ -48,15 +64,20 @@ Browsers only allow the camera on `https` pages (and on `localhost`), so to use 
 
 | Folder | What it is |
 |---|---|
-| `app/` | The app: TypeScript, Preact, and a 13 KB neural network engine in C compiled to WebAssembly |
+| `android/` | The Android app in Kotlin. `core` has the games and the vision code, and the neural network engine in C. `app` has the screens and the camera |
+| `app/` | The web version: TypeScript, Preact, and the same neural network engine compiled to WebAssembly. Also holds the trained networks |
 | `vision/` | The ray tracer that makes training pictures, the networks, training and testing. [How it works](vision/README.md) |
 | `server/` | The optional relay for rooms. Keeps nothing |
 
-Tests: `npm test` in `app` and `server`, `python -m pytest` in `vision`.
+Tests: `./gradlew test` in `android`, `npm test` in `app` and `server`, `python -m pytest` in `vision`. The games and the dart tracker exist in Kotlin and in TypeScript. Recorded sessions make sure both do exactly the same.
 
 ## Help out
 
 The most useful thing you can send is a photo it gets wrong. Open an issue with the picture and the right score.
+
+## Authors
+
+[rcdri](https://github.com/rcdri), whose idea and dartboard it is, and [Claude](https://claude.com/claude-code), who wrote the code.
 
 ## Licence and credits
 

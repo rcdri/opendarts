@@ -16,6 +16,22 @@ jobs:
         working-directory: app
       - run: npm run build
         working-directory: app
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci && npm run build # the scoreboard for browsers, packed into the phone app
+        working-directory: app
+      - run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease --console=plain
+        working-directory: android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android, path: "android/app/build/outputs/apk/release/*.apk\nandroid/app/build/shots/*.png\nandroid/app/build/reports" }
   server:
     runs-on: ubuntu-latest
     steps:

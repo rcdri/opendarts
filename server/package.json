@@ -1,6 +1,21 @@
 {
-  "name": "opendarts-server", "version": "0.1.0", "private": true, "type": "module", "license": "MIT",
-  "scripts": { "start": "node server.js", "test": "node --test test/*.test.js" },
-  "dependencies": { "ws": "^8.18.0" },
-  "engines": { "node": ">=18" }
+  "name": "opendarts-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "author": "rcdri",
+  "contributors": [
+    "Claude"
+  ]
 }

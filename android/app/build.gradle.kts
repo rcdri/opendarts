@@ -23,8 +23,8 @@ android {
         applicationId = "org.opendarts.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionName = providers.gradleProperty("opendarts.version").getOrElse("0.1.0")
+        versionCode = versionName!!.split(".").fold(0) { n, part -> n * 100 + part.toInt() } // 1.2.3 becomes 10203
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=none" } }
     }
@@ -32,6 +32,8 @@ android {
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("files"))
     androidResources { noCompress += "odn" }
     signingConfigs {
+        // Not a secret. Everyone builds with the same key, so a newer build installs over an older one and keeps its matches.
+        getByName("debug") { storeFile = file("shared.keystore"); storePassword = "android"; keyAlias = "shared"; keyPassword = "android" }
         // Set these in ~/.gradle/gradle.properties to sign releases with your own key.
         val store = providers.gradleProperty("opendarts.keystore").orNull
         if (store != null) create("release") {

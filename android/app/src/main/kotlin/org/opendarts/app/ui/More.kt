@@ -75,6 +75,6 @@ fun SettingsScreen(model: Model, nav: Nav) = Page("Settings", nav::back) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Head("About")
-        Txt("opendarts is free and open source under the MIT licence. Scoring runs on this phone, and matches are saved only here. You can save a backup from the Stats page.", Modifier.widthIn(max = 560.dp))
+        Txt("opendarts was made by rcdri and Claude. It is free and open source under the MIT licence. Scoring runs on this phone, and matches are saved only here. You can save a backup from the Stats page.", Modifier.widthIn(max = 560.dp))
     }
 }
