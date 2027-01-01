@@ -11,12 +11,31 @@ export interface Eyes {
   locate(up?: Up): { H: M3; margin: number; read?: boolean } | null;
 }
 
-export interface Seen { id: number; x: number; y: number; conf: number; n: number; missed: number; told: boolean; hidden: boolean }
+export interface Seen {
+  id: number; x: number; y: number; ax: number; ay: number; conf: number; n: number; missed: number; told: boolean; hidden: boolean;
+  /** Stretch of movement in which it first showed up, and the last one after which it was still there. */
+  born: number; seen: number;
+  /** When it went missing. */
+  since: number;
+  /** It dropped out of the board. Kept for a while in case it was only hard to see. */
+  fell?: boolean;
+  /** It is behind a newer dart. */
+  under?: boolean;
+}
+
+/** A stretch of movement in front of the board. `peak` is the largest share of the board that changed at once. */
+interface Motion { id: number; from: number; to: number; peak: number; armed: boolean; spent: boolean }
 
 export type Event =
   | { t: 'dart'; id: number; dart: Dart; conf: number }
   | { t: 'moved'; id: number; dart: Dart }
+  /** The dart dropped out by itself, so it no longer counts. */
+  | { t: 'fell'; id: number; dart: Dart }
+  /** It was there after all. */
+  | { t: 'back'; id: number; dart: Dart }
   | { t: 'cleared' }
+  /** Someone was at the board and there is nothing in it: every dart of this turn missed. */
+  | { t: 'visit' }
   | { t: 'lost' }
   | { t: 'found' };
 
@@ -25,6 +44,10 @@ export type Status = 'searching' | 'moving' | 'watching' | 'full';
 export interface Step { status: Status; events: Event[]; looked: boolean; tips: Tip[] }
 
 const TW = 96, TH = 96;
+/** A dart landing or dropping changes a small part of the picture for a moment. A hand changes a lot, for longer. */
+const BRIEF = 650, SMALL = 0.12, VISIT = 1500;
+/** How long a dart has to be gone before it counts as fallen: after a brief flicker, and when a hand may be involved. */
+const GONE = 1500, GONE_HAND = 6000;
 
 /** How close a spot is to the nearest scoring wire, in mm. */
 export function wireGap(x: number, y: number): number {
@@ -50,6 +73,10 @@ export class Tracker {
   private bad = 0;
   private lastLook = -1e9;
   private id = 1;
+  private now = 0;
+  private turnAt = 0;
+  private blank = 0;
+  private move: Motion = { id: 0, from: -1e9, to: -1e9, peak: 0, armed: false, spent: true };
   /** Extra opinion from a second camera, refreshed from outside. */
   merge: ((tips: Tip[]) => Tip[]) | null = null;
 
@@ -74,7 +101,9 @@ export class Tracker {
 
   /** Forget all darts, for example after an undo or a manual "next". */
   reset(keepDarts = false) {
-    if (!keepDarts) this.darts = [];
+    this.darts = keepDarts ? this.darts.filter((d) => !d.fell) : [];
+    this.turnAt = this.now;
+    this.blank = 0;
     this.empty = 0;
     this.dirty = true;
   }
@@ -104,7 +133,10 @@ export class Tracker {
     return c / Math.max(1, n);
   }
 
+  private brief() { return this.move.to - this.move.from <= BRIEF && this.move.peak <= SMALL; }
+
   push(f: Frame, now: number): Step {
+    this.now = now;
     this.eyes.setFrame(f);
     const events: Event[] = [];
     const done = (status: Status, looked = false, tips: Tip[] = []): Step => ({ status, events, looked, tips });
@@ -119,11 +151,16 @@ export class Tracker {
     if (m > 0.004) {
       this.still = 0;
       this.dirty = true;
+      this.blank = 0;
+      const v = this.move;
+      if (now - v.to > 500) this.move = { id: v.id + 1, from: now, to: now, peak: m, armed: now - this.turnAt > 5000 && now - v.to > VISIT, spent: false };
+      else { v.to = now; v.peak = Math.max(v.peak, m); }
       return done('moving');
     }
     this.still++;
     const status = (): Status => (this.room <= 0 ? 'full' : 'watching');
-    const unsure = this.darts.some((d) => !d.told || (d.n < 3 && !d.missed)) || this.empty > 0 || this.bad > 0;
+    const unsure = this.darts.some((d) => !d.told || (d.n < 3 && !d.missed)) || this.empty > 0 || this.blank === 1 || this.bad > 0
+      || (now - this.lastLook > 450 && this.darts.some((d) => d.missed && !d.fell && !d.under));
     // look when something changed, while unsure, and now and then in case a change was too small to notice
     if (this.still < 2 || !(this.dirty || unsure || now - this.lastLook > 2500)) return done(status());
     this.lastLook = now;
@@ -149,6 +186,7 @@ export class Tracker {
   private take(tips: Tip[], events: Event[]) {
     const pairs: { d: Seen; t: Tip; r: number }[] = [];
     for (const d of this.darts) for (const t of tips) {
+      if (d.fell) continue;
       // Once a dart's position has settled it does not wander. A tip that turns up a little further away
       // after a throw is a new dart, probably hiding the old one.
       const r = Math.hypot(d.x - t.x, d.y - t.y), settled = d.told && d.n >= 3 && !d.hidden && !t.hidden;
@@ -164,20 +202,39 @@ export class Tracker {
       if (!t.hidden || d.hidden) { d.x += (t.x - d.x) * k; d.y += (t.y - d.y) * k; d.hidden = d.hidden && !!t.hidden; }
       d.n++;
       d.missed = 0;
+      d.under = false;
+      d.seen = this.move.id;
+      if (t.ax || t.ay) { d.ax = t.ax; d.ay = t.ay; }
       const after = hit(d.x, d.y);
       if (d.told && (after.s !== before.s || after.m !== before.m)) events.push({ t: 'moved', id: d.id, dart: after });
     }
+    // something exactly where a dart "fell" means it never did
+    for (const d of this.darts) {
+      if (!d.fell) continue;
+      const t = tips.find((q) => !tt.has(q) && Math.hypot(d.x - q.x, d.y - q.y) < (d.seen === this.move.id ? 6 : 3));
+      if (!t) continue;
+      tt.add(t); dd.add(d);
+      d.fell = false; d.missed = 0; d.seen = this.move.id;
+      events.push({ t: 'back', id: d.id, dart: hit(d.x, d.y) });
+    }
     const fresh = tips.filter((t) => !tt.has(t));
-    for (const d of this.darts) if (!dd.has(d)) d.missed++;
+    for (const d of this.darts) if (!dd.has(d) && !d.missed++) d.since = this.now;
     // sightings that never got confirmed were noise
     this.darts = this.darts.filter((d) => d.told || d.missed < 2);
 
-    if (!tips.length && this.darts.some((d) => d.told)) {
-      if (++this.empty >= 2) { this.darts = []; this.empty = 0; events.push({ t: 'cleared' }); }
+    const up = this.darts.filter((d) => d.told && !d.fell);
+    if (!tips.length && up.length && !(up.length === 1 && this.brief())) {
+      if (++this.empty >= 2) { this.darts = []; this.empty = 0; this.turnAt = this.now; events.push({ t: 'cleared' }); }
       return;
     }
     this.empty = 0;
-    if (this.room > 0) for (const t of fresh) if (this.darts.filter((d) => !d.told).length < this.room) this.darts.push({ id: this.id++, x: t.x, y: t.y, conf: t.conf, n: 1, missed: 0, told: false, hidden: !!t.hidden });
+    if (!tips.length && !up.length && this.room > 0 && this.move.armed && !this.move.spent && this.move.peak >= 0.1 && this.move.to - this.move.from >= VISIT && ++this.blank >= 2) {
+      this.move.spent = true;
+      this.blank = 0;
+      events.push({ t: 'visit' });
+    }
+    if (this.room > 0) for (const t of fresh) if (this.darts.filter((d) => !d.told).length < this.room) this.darts.push({ id: this.id++, x: t.x, y: t.y, ax: t.ax, ay: t.ay, conf: t.conf, n: 1, missed: 0, told: false, hidden: !!t.hidden, born: this.move.id, seen: this.move.id, since: 0 });
+    for (const d of up) if (d.missed) this.missing(d, events);
     // announce the ones we are sure about: clear sightings straight away, close calls after a few more looks
     for (const d of this.darts) {
       if (d.told || d.missed || this.room <= 0) continue;
@@ -187,5 +244,17 @@ export class Tracker {
       this.room--;
       events.push({ t: 'dart', id: d.id, dart: hit(d.x, d.y), conf: d.conf });
     }
+  }
+
+  /** A dart we knew is not visible. Either a newer dart is in front of it, or it dropped out. */
+  private missing(d: Seen, events: Event[]) {
+    d.under = this.darts.some((q) => {
+      if (q === d || q.fell || q.missed || q.born <= d.seen) return false;
+      const k = Math.max(0, Math.min(130, (d.x - q.x) * q.ax + (d.y - q.y) * q.ay)); // closest point along its body
+      return Math.hypot(d.x - q.x - k * q.ax, d.y - q.y - k * q.ay) < 24;
+    });
+    if (d.under || d.missed < 3 || this.now - d.since < (d.seen !== this.move.id && this.brief() ? GONE : GONE_HAND)) return;
+    d.fell = true;
+    events.push({ t: 'fell', id: d.id, dart: hit(d.x, d.y) });
   }
 }

@@ -192,7 +192,7 @@ describe('every game', () => {
           }
           expect(replay(m)).toEqual(g);
           if (n > 1 && g.winner !== null) expect(g.winner).toBeLessThan(n);
-          const u = undo(m.ev);
+          const u = undo(m);
           expect(replay({ ...m, ev: u }).over).toBe(false);
           expect(replay({ ...m, ev: [...u, m.ev[m.ev.length - 1]] })).toEqual(g);
         }
@@ -209,9 +209,22 @@ describe('editing', () => {
   });
   it('undo steps back over a player change', () => {
     const m = match('x01', 2, {}, 'T20 T20 T20 /');
-    const g = replay({ ...m, ev: undo(m.ev) });
+    const g = replay({ ...m, ev: undo(m) });
     expect(g.cur).toBe(0);
     expect(g.turn.length).toBe(2);
+  });
+  it('undo reopens a turn that was ended early and keeps its darts', () => {
+    const back = (q: string) => { const m = match('x01', 2, {}, q); return replay({ ...m, ev: undo(m) }); };
+    expect(back('T20 20 /')).toMatchObject({ cur: 0, turn: [{ s: 20, m: 3 }, { s: 20, m: 1 }], turnDone: false });
+    expect(back('T20 T20 T20 / /')).toMatchObject({ cur: 1, turn: [] }); // three misses nobody threw
+    expect(back('/')).toMatchObject({ cur: 0, turn: [] });
+  });
+  it('a dart that fell out of the board gives its points back', () => {
+    const m = match('x01', 2, { start: 101 }, 'T20 9 D16'), g = replay(m);
+    expect(g.over).toBe(true);
+    const h = replay({ ...m, ev: correct(m.ev, 2, { s: 0, m: 0, fell: true }) });
+    expect(h.over).toBe(false);
+    expect(h.p[0].rem).toBe(32);
   });
   it('next fills missing darts with misses', () => expect(run('x01', 2, {}, 'T20 /').cur).toBe(1));
 });

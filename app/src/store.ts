@@ -55,13 +55,13 @@ export function throwDart(d: Dart): number {
     return -1;
   }
   if (g.turnDone) return -1;
-  if (link.send) { link.send({ t: 'dart', d }); return -1; }
+  if (link.send) { link.send({ t: 'dart', d }); return m.ev.length; } // where the host will put it
   push({ t: 'd', d });
   return m.ev.length;
 }
 export const next = () => { editing.value = null; if (link.send) return link.send({ t: 'next' }); if (game.value && !game.value.over) push({ t: 'n' }); };
-export const undoLast = () => { editing.value = null; if (link.send) return link.send({ t: 'undo' }); const m = match.value; if (m) match.value = { ...m, ev: undo(m.ev) }; };
-export const replaceDart = (index: number, d: Dart) => { const m = match.value; if (m) match.value = { ...m, ev: correct(m.ev, index, d) }; };
+export const undoLast = () => { editing.value = null; if (link.send) return link.send({ t: 'undo' }); const m = match.value; if (m) match.value = { ...m, ev: undo(m) }; };
+export const replaceDart = (index: number, d: Dart) => { if (link.send) return link.send({ t: 'fix', i: index, d }); const m = match.value; if (m) match.value = { ...m, ev: correct(m.ev, index, d) }; };
 
 // ---- history -------------------------------------------------------------------------------------------------------
 let db: Promise<IDBDatabase> | null = null;

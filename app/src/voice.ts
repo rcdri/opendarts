@@ -7,7 +7,14 @@ let voice: SpeechSynthesisVoice | null = null;
 const pickVoice = () => { const v = speechSynthesis.getVoices(); voice = v.find((x) => x.lang === 'en-GB' && x.localService) ?? v.find((x) => x.lang.startsWith('en-GB')) ?? v.find((x) => x.lang.startsWith('en')) ?? null; };
 if (typeof speechSynthesis !== 'undefined') { pickVoice(); speechSynthesis.addEventListener?.('voiceschanged', pickVoice); }
 
-export function say(text: string) {
+let first = '';
+/** Something to say before whatever the next move makes the caller say. Call `say()` afterwards in case that was nothing. */
+export const preface = (t: string) => { first = t; };
+
+export function say(text = '') {
+  text = [first, text].filter(Boolean).join('. ');
+  first = '';
+  if (!text) return;
   if (!settings.value.voice || typeof speechSynthesis === 'undefined') return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);

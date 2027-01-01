@@ -88,9 +88,10 @@ export function replay(m: Match, upTo = m.ev.length): Game {
   return g;
 }
 
-/** Remove the last dart, stepping back over a player change if needed. */
-export function undo(ev: Ev[]): Ev[] {
-  const e = ev.slice();
+/** Take back the last dart, stepping back over a player change if needed. A turn that was ended early is only reopened. */
+export function undo(m: Match): Ev[] {
+  const e = m.ev.slice();
+  if (e.at(-1)?.t === 'n' && !replay(m, e.length - 1).turnDone) return e.slice(0, -1);
   while (e.length && e[e.length - 1].t === 'n') e.pop();
   e.pop();
   return e;

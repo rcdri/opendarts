@@ -8,6 +8,8 @@ export interface Dart {
   m: number;
   x?: number;
   y?: number;
+  /** It hit the board and dropped out again, so it scores nothing. */
+  fell?: boolean;
 }
 
 export const MISS: Dart = { s: 0, m: 0 };

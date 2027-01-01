@@ -1,9 +1,10 @@
 /** The camera session: grabs frames, hands them to the vision worker and turns its answers into darts in the game. */
 import { effect, signal } from '@preact/signals';
-import { hit } from './engine/board';
+import { type Dart, hit, label, points } from './engine/board';
 import { perTurn } from './engine/play';
 import { editing, game, match, next, replaceDart, rules, set, settings, throwDart } from './store';
 import { mine, room, shareTips } from './room';
+import { preface, say } from './voice';
 import type { Tip } from './vision/detect';
 import type { M3 } from './vision/geom';
 import type { Seen, Status } from './vision/tracker';
@@ -23,6 +24,8 @@ export const cam = {
   flavour: signal(''),
   stream: signal<MediaStream | null>(null),
   tips: signal<Tip[]>([]),
+  /** What the camera last decided by itself, in words. */
+  note: signal(''),
   /** Picture being shown in demo mode. */
   still: signal(''),
 };
@@ -32,8 +35,8 @@ let worker: Worker | null = null, ready: Promise<void> | null = null, video: HTM
 let demo: { imgs: HTMLImageElement[]; i: number; at: number } | null = null;
 let timer = 0, waiting = false, lock: { release(): Promise<void> } | null = null;
 let photoDone: ((r: Extract<FromWorker, { t: 'photo' }>) => void) | null = null;
-/** Where each dart the camera reported sits in the match, so a better look can correct it. */
-const placed = new Map<number, number>();
+/** Where each dart the camera reported sits in the match and what was entered, so a better look can correct it. */
+const placed = new Map<number, { i: number; d: Dart }>();
 let placedIn = '';
 
 const send = (m: ToWorker, tr: Transferable[] = []) => worker?.postMessage(m, tr);
@@ -64,16 +67,37 @@ function step(m: Extract<FromWorker, { t: 'step' }>) {
     const g = game.value, mt = match.value;
     if (e.t === 'dart' && g && mt && !mt.players[g.cur].bot && mine(mt.players[g.cur].id) && editing.value === null) {
       const i = throwDart(e.dart);
-      if (i >= 0) { if (placedIn !== mt.id) placed.clear(); placedIn = mt.id; placed.set(e.id, i); }
-    } else if (e.t === 'moved' && mt && placedIn === mt.id) {
-      const i = placed.get(e.id), ev = i === undefined ? undefined : mt.ev[i];
+      if (i >= 0) { if (placedIn !== mt.id) placed.clear(); placedIn = mt.id; placed.set(e.id, { i, d: e.dart }); }
+      tell('');
+    } else if ((e.t === 'moved' || e.t === 'fell' || e.t === 'back') && mt && placedIn === mt.id) {
+      const p = placed.get(e.id), ev = p && mt.ev[p.i];
       // only while the same turn is still open, and never over a correction made by hand
-      if (i !== undefined && ev?.t === 'd' && ev.d.x !== undefined && !mt.ev.slice(i).some((x) => x.t === 'n')) replaceDart(i, e.dart);
-    } else if (e.t === 'cleared') {
+      if (!p || ev?.t !== 'd' || ev.d.x !== p.d.x || !!ev.d.fell !== !!p.d.fell || mt.ev.slice(p.i).some((x) => x.t === 'n')) continue;
+      p.d = e.t === 'fell' ? { s: 0, m: 0, fell: true } : e.dart;
+      if (e.t === 'fell') preface('Dart fell out');
+      replaceDart(p.i, p.d);
+      if (e.t === 'moved') continue;
+      const q = game.value;
+      tell(e.t === 'fell' ? `The ${label(e.dart)} fell out, so it does not count.` : `The ${label(e.dart)} is still in the board, so it counts again.`);
+      say(q?.turnDone && !q.over ? String(q.turn.reduce((a, d) => a + points(d), 0)) : '');
+    } else if (e.t === 'cleared' || e.t === 'visit') {
       placed.clear();
-      if (g && mt && settings.value.autoNext && !g.over && g.turn.length && !mt.players[g.cur].bot && mine(mt.players[g.cur].id)) next();
+      if (!g || !mt || !settings.value.autoNext || g.over || mt.players[g.cur].bot || !mine(mt.players[g.cur].id) || editing.value !== null) continue;
+      if (e.t === 'cleared' ? !g.turn.length : g.turnDone) continue;
+      const left = g.turnDone ? 0 : perTurn(rules.value!, g) - g.turn.length, who = mt.players[g.cur].name;
+      if (!g.turn.length) preface('No score');
+      next();
+      say();
+      tell(left ? `${who}: ${left === 1 ? 'one dart' : `${left} darts`} missed the board and count${left === 1 ? 's' : ''} as 0. Undo if that is wrong.` : '');
     }
   }
+}
+
+let noteTimer = 0;
+function tell(t: string) {
+  clearTimeout(noteTimer);
+  cam.note.value = t;
+  if (t) noteTimer = window.setTimeout(() => { cam.note.value = ''; }, 9000);
 }
 
 function tick() {
@@ -180,6 +204,10 @@ export async function readPhoto(file: Blob) {
   const r = await new Promise<Extract<FromWorker, { t: 'photo' }>>((ok) => { photoDone = ok; send({ t: 'photo', buf, w: c.width, h: c.height }, [buf]); });
   return { ...r, w: c.width, h: c.height, src: c.toDataURL('image/jpeg', 0.85), darts: r.tips.map((t) => hit(t.x, t.y)) };
 }
+
+// an undo answers whatever the note said
+let moves = 0;
+effect(() => { const n = match.value?.ev.length ?? 0; if (n < moves) tell(''); moves = n; });
 
 // tell the tracker how many darts the current turn still expects
 let turnKey = '';

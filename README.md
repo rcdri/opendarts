@@ -18,7 +18,16 @@ No board handy? Press "Watch it score" on the home screen. It plays rendered pic
 
 Stand it anywhere it can see the whole board. Straight in front is most accurate, but well off to one side is fine and keeps it out of the way of bouncing darts. The app finds the board by itself. Check that the yellow 20 sits on the 20, and throw.
 
-Taking the darts out moves on to the next player. If it ever gets a dart wrong, tap that dart and then tap where it really landed.
+If it ever gets a dart wrong, tap that dart and then tap where it really landed.
+
+What it does by itself:
+
+- **You take your darts out:** the next player is up. Any dart it never saw missed the board and counts as 0.
+- **All three missed:** nothing is in the board, but it sees you come to fetch them and counts three misses.
+- **A dart falls out before you fetch it:** its points are taken away again. A dart that is only hidden behind another one keeps them.
+- **The numbers on your board are worn or missing:** it goes by the ones it can read. With none left it takes the top as 20, tells you, and one tap turns it.
+
+Undo takes back any of these.
 
 ## Run it yourself
 

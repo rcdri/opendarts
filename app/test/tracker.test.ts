@@ -12,11 +12,13 @@ const tip = (x: number, y: number, conf = 0.95, extra: Partial<Tip> = {}): Tip =
 class Fake {
   tips: Tip[] = [];
   noise = 0;
+  /** Share of the picture that is moving. */
+  cover = 1;
   seed = 1;
   agree = 0.9;
   looks = 0;
   setFrame() {}
-  thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length; i++) a[i] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
+  thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length * this.cover; i++) a[(i * 5) % a.length] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
   look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0 }; }
   ups: (Up | undefined)[] = [];
   locate(up?: Up) { this.ups.push(up); return { H: I, margin: 9 }; }
@@ -26,9 +28,13 @@ const rig = () => {
   let now = 0;
   const run = (n = 8) => { for (let i = 0; i < n; i++) log.push(...tr.push({ data: new Uint8Array(0), w: 480, h: 480 }, (now += 150)).events); };
   const wave = () => { cam.noise = 1; run(4); cam.noise = 0; };
+  /** A dart landing or dropping: small and over at once. */
+  const flick = () => { cam.noise = 1; cam.cover = 0.03; run(1); cam.noise = 0; cam.cover = 1; };
+  /** Someone reaching in front of the board. */
+  const hand = (n = 14) => { cam.noise = 1; cam.cover = 0.4; run(n); cam.noise = 0; cam.cover = 1; };
   run();
   log.length = 0;
-  return { cam, tr, log, run, wave };
+  return { cam, tr, log, run, wave, flick, hand };
 };
 const names = (l: Event[]) => l.map((e) => (e.t === 'dart' ? label(e.dart) : e.t));
 
@@ -96,6 +102,91 @@ describe('tracker', () => {
     const { cam, run } = rig();
     const a = cam.looks; run(100); // 15 seconds
     expect(cam.looks - a).toBeLessThan(9);
+  });
+});
+
+describe('darts that do not stay in the board', () => {
+  const A = tip(0, 102), B = tip(-80, 0), C = tip(60, -60);
+  const land = (r: ReturnType<typeof rig>, ...t: Tip[]) => { for (const q of t) { r.flick(); r.cam.tips = [...r.cam.tips, q]; r.run(10); } };
+  it('takes the score away when one drops out and the others stay', () => {
+    const r = rig();
+    land(r, A, B);
+    r.flick(); r.cam.tips = [B]; r.run(20);
+    expect(names(r.log)).toEqual(['T20', '11', 'fell']);
+    expect(r.log.at(-1)).toMatchObject({ id: 1 });
+    expect(r.tr.room).toBe(1); // it was still thrown
+  });
+  it('does not end the turn when the only dart drops out', () => {
+    const r = rig();
+    land(r, A);
+    r.flick(); r.cam.tips = []; r.run(20);
+    land(r, B);
+    expect(names(r.log)).toEqual(['T20', 'fell', '11']);
+  });
+  it('calls it a fetch when a hand took the only dart', () => {
+    const r = rig();
+    land(r, A);
+    r.hand(); r.cam.tips = []; r.run(20);
+    expect(names(r.log)).toEqual(['T20', 'cleared']);
+  });
+  it('is not fooled by darts being pulled one by one, with pauses', () => {
+    const r = rig();
+    land(r, A, B, C);
+    r.hand(); r.cam.tips = [B, C]; r.run(12);
+    r.hand(6); r.cam.tips = [C]; r.run(12);
+    r.hand(6); r.cam.tips = []; r.run(12);
+    expect(names(r.log).slice(3)).toEqual(['cleared']);
+  });
+  it('notices a dart that was knocked out by the next one', () => {
+    const r = rig();
+    land(r, A);
+    r.flick(); r.cam.tips = [tip(-80, 0, 0.95, { ax: -1, ay: 0 })]; r.run(20);
+    expect(names(r.log)).toEqual(['T20', '11', 'fell']);
+  });
+  it('keeps a dart that is only behind the body of a newer one', () => {
+    const r = rig();
+    land(r, A);
+    r.flick(); r.cam.tips = [tip(0, 40, 0.95, { ax: 0.1, ay: 0.995 })]; r.run(80);
+    expect(names(r.log)).toEqual(['T20', '20']);
+  });
+  it('gives the score back when the dart turns out to be there', () => {
+    const r = rig();
+    land(r, A, B);
+    r.flick(); r.cam.tips = [B]; r.run(20); r.cam.tips = [A, B]; r.run(20);
+    expect(names(r.log)).toEqual(['T20', '11', 'fell', 'back']);
+  });
+  it('needs much longer to give up on a dart when nothing moved at all', () => {
+    const r = rig();
+    land(r, A, B);
+    r.cam.tips = [B]; r.run(30);
+    r.cam.tips = [A, B]; r.run(20);
+    expect(names(r.log)).toEqual(['T20', '11']);
+  });
+  it('sees someone fetching darts from the floor as a turn of misses, once', () => {
+    const r = rig();
+    r.run(40); r.hand(); r.run(30);
+    expect(names(r.log)).toEqual(['visit']);
+  });
+  it('ends the turn when the last dart had fallen out and someone comes to fetch them', () => {
+    const r = rig();
+    land(r, A);
+    r.flick(); r.cam.tips = []; r.run(30);
+    r.hand(); r.run(10);
+    expect(names(r.log)).toEqual(['T20', 'fell', 'visit']);
+  });
+  it('does not blame the next player for the last one walking away', () => {
+    const r = rig();
+    land(r, A, B, C);
+    r.hand(); r.cam.tips = []; r.run(6);
+    r.tr.room = 3; r.tr.reset(true); // the app starts the next turn
+    r.hand(); r.run(10); r.hand(); r.run(10);
+    expect(names(r.log).slice(3)).toEqual(['cleared']);
+  });
+  it('does not mistake a throwing arm for a visit', () => {
+    const r = rig();
+    r.run(40);
+    for (let i = 0; i < 3; i++) { r.hand(6); r.run(14); }
+    expect(r.log).toEqual([]);
   });
 });
 

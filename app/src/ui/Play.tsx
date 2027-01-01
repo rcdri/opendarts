@@ -73,7 +73,7 @@ export function Play() {
       <section class="turn" aria-label="This turn">
         {Array.from({ length: slots }, (_, i) => {
           const d = turn[i], k = i + shift;
-          return <button key={i} class={(d ? 'has' : '') + (editing.value === k ? ' edit' : '')} disabled={!d || (!can && room.role.value === 'guest')} aria-label={d ? `Dart ${i + 1}: ${label(d)}. Tap to change` : `Dart ${i + 1}`} onClick={() => (editing.value = editing.value === k ? null : k)}>{d ? label(d) : ''}</button>;
+          return <button key={i} class={(d ? 'has' : '') + (editing.value === k ? ' edit' : '')} disabled={!d || (!can && room.role.value === 'guest')} aria-label={d ? `Dart ${i + 1}: ${d.fell ? 'fell out' : label(d)}. Tap to change` : `Dart ${i + 1}`} onClick={() => (editing.value = editing.value === k ? null : k)}>{d ? (d.fell ? 'Out' : label(d)) : ''}</button>;
         })}
         <b>{g.turn.length ? sum : ''}</b>
       </section>
@@ -92,6 +92,7 @@ export function Play() {
           cam.still.value ? <figure class="still"><img src={cam.still.value} alt="Rendered picture of the board" /></figure> : <Board aims={g.turnDone ? [] : aims} darts={turn} color={who.color} onDart={can || editing.value !== null ? human : undefined} />
         )}
         {editing.value !== null && <p class="hint">Tap where dart {editing.value - shift + 1} really landed</p>}
+        {editing.value === null && cam.note.value && <p class="hint" role="status">{cam.note.value}</p>}
       </section>
 
       <nav class="tools">

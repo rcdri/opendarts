@@ -36,7 +36,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     if (!det || !tr) return;
     if (m.t === 'frame') {
       const t0 = performance.now(), f: Frame = { data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h }, step = tr.push(f, m.now);
-      post({ t: 'step', step, H: tr.H, read: tr.read, darts: tr.darts, ms: performance.now() - t0, buf: m.buf }, [m.buf]);
+      post({ t: 'step', step, H: tr.H, read: tr.read, darts: tr.darts.filter((d) => !d.fell), ms: performance.now() - t0, buf: m.buf }, [m.buf]);
     } else if (m.t === 'photo') {
       const t0 = performance.now();
       det.setFrame({ data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h });

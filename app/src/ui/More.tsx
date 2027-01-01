@@ -37,7 +37,7 @@ export function Settings() {
       <Top title="Settings" />
       <section>
         <Toggle on={s.voice} set={(v) => set({ voice: v })} hint="Reads out scores and what you need to finish">Caller</Toggle>
-        <Toggle on={s.autoNext} set={(v) => set({ autoNext: v })} hint="Taking the darts out of the board starts the next turn">Move on by itself</Toggle>
+        <Toggle on={s.autoNext} set={(v) => set({ autoNext: v })} hint="Fetching your darts starts the next turn. Darts that never reached the board count as 0">Move on by itself</Toggle>
         <Toggle on={s.pad} set={(v) => set({ pad: v })} hint="Type scores in place of tapping the board">Keypad</Toggle>
       </section>
       <section><h2>About</h2><p>opendarts is free and open source under the MIT licence. Scoring runs on this device, and matches are saved only here. You can save a backup from the Stats page.</p>{cam.flavour.value && <p class="dim">Engine: {cam.flavour.value}</p>}</section>
