@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
       - uses: gradle/actions/setup-gradle@v4
+      - name: Get the build tools the app asks for
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.31.6" "ndk;28.2.13676358" > /dev/null
       - run: npm ci && npm test && npm run build # the scoreboard for browsers, packed into the phone app
         working-directory: app
       # Optional: add the secrets KEYSTORE (the file in base64), KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD to sign with
