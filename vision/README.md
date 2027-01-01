@@ -40,4 +40,4 @@ python -m opendarts_vision.export --models runs/a --out ../app/public/models
 python -m opendarts_vision.fixtures --models runs/a --out ../app/test/fixtures
 ```
 
-Times are for a laptop-class processor with four cores. No graphics card is needed.
+Times are for a laptop-class processor with four cores. No graphics card is needed. The trainer uses an NVIDIA card by itself when there is one, and `cloud.py` runs the slow steps on rented machines at [Modal](https://modal.com).

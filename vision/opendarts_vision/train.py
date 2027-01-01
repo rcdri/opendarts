@@ -38,7 +38,7 @@ def board_loss(o, b):
     l1 = F.binary_cross_entropy_with_logits(o[:, :1], mask)
     p = torch.sigmoid(o[:, :1])
     dice = 1 - (2 * (p * mask).sum((1, 2, 3)) + 1) / (p.sum((1, 2, 3)) + mask.sum((1, 2, 3)) + 1)
-    l2 = F.binary_cross_entropy_with_logits(o[:, 1:], heat, pos_weight=torch.tensor(20.0))
+    l2 = F.binary_cross_entropy_with_logits(o[:, 1:], heat, pos_weight=torch.tensor(20.0, device=o.device))
     return l1 + dice.mean() + 4 * l2, dict(mask=l1.item(), dice=dice.mean().item(), bull=l2.item())
 
 
@@ -64,6 +64,7 @@ def main():
     p.add_argument("--size", type=int, default=192)
     p.add_argument("--focus", type=float, default=.85, help="share of crops placed around a dart")
     p.add_argument("--ramp", type=int, default=0, help="camera damage builds up over this many samples")
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.manual_seed(0)
@@ -82,12 +83,12 @@ def main():
     net = {"tip": TipNet, "board": BoardNet, "number": NumberNet}[a.task]()
     loss = {"tip": tip_loss, "board": board_loss, "number": number_loss}[a.task]
     if a.init:
-        net.load_state_dict(torch.load(a.init)["model"])
-    net = net.to(memory_format=torch.channels_last)
+        net.load_state_dict(torch.load(a.init, map_location="cpu")["model"])
+    net = net.to(a.device, memory_format=torch.channels_last)
     ema = copy.deepcopy(net).eval()
     dec = [q for q in net.parameters() if q.ndim > 1]
     opt = torch.optim.AdamW([dict(params=dec, weight_decay=.02), dict(params=[q for q in net.parameters() if q.ndim <= 1], weight_decay=0)], lr=a.lr)
-    dl = DataLoader(ds, a.batch, num_workers=a.workers, prefetch_factor=4, shuffle=False)
+    dl = DataLoader(ds, a.batch, num_workers=a.workers, prefetch_factor=4, shuffle=False, pin_memory=a.device != "cpu")
     t0, k, avg = time.time(), 0, {}
     print(json.dumps(dict(items=len(items), real=len(rl))), flush=True)
     for b in dl:
@@ -97,6 +98,7 @@ def main():
         lr = a.lr * (min(1, k / 200) * (0.02 + 0.98 * .5 * (1 + math.cos(math.pi * q))))
         for g in opt.param_groups:
             g["lr"] = lr
+        b = [q.to(a.device, non_blocking=True) for q in b]
         x = b[0].float().div_(255)
         if a.task == "number":
             x = x.flatten(0, 1)
@@ -115,8 +117,8 @@ def main():
             avg[n] = v if n not in avg else avg[n] * .98 + v * .02
         if k % 200 == 0:
             print(f"step {k} {q * 100:.0f}% {k * a.batch / (time.time() - t0):.1f}/s " + " ".join(f"{n}={v:.4f}" for n, v in avg.items()), flush=True)
-            torch.save(dict(model=ema.state_dict(), step=k), f"{a.out}/last.pt")
-    torch.save(dict(model=ema.state_dict(), step=k), f"{a.out}/last.pt")
+            torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k), f"{a.out}/last.pt")
+    torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k), f"{a.out}/last.pt")
     print("TRAIN_DONE", k, flush=True)
 
 
