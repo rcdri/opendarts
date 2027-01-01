@@ -1,3 +1,6 @@
 torch
 numpy
 opencv-python-headless
+pillow
+pandas  # only to read the DeepDarts labels
+pyyaml  # only to read the dartscribe labels

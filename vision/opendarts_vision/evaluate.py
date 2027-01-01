@@ -24,14 +24,14 @@ def load(d, thresh=.35):
 
     import torch
 
-    from .nets import BoardNet, NumberNet, TipNet
+    from .nets import BoardNet, NumberNet, TipNet, read_net
     from .pipeline import Pipeline
     torch.set_num_threads(1)
     m = []
     for n, c in (("board", BoardNet), ("tip", TipNet), ("number", NumberNet)):
         net, f = c(), f"{d}/{n}/last.pt"
         if os.path.exists(f):
-            net.load_state_dict(torch.load(f, map_location="cpu")["model"])
+            net = read_net(c, f)
         elif n == "number":
             net = None
         elif n == "board":

@@ -134,3 +134,11 @@ def count(model, shape):
         model.eval()(torch.zeros(1, *shape))
     [h.remove() for h in hs]
     return sum(p.numel() for p in model.parameters()), macs[0]
+
+
+def read_net(cls, path):
+    """A trained network from its file. Files remember the layer sizes when they are not the usual ones."""
+    c = torch.load(path, map_location="cpu")
+    net = cls(tuple(c["w"])) if c.get("w") else cls()
+    net.load_state_dict(c["model"])
+    return net.eval()

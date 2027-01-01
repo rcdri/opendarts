@@ -99,7 +99,8 @@ def make_texture(seed):
     r = rng.uniform(194, 207)
     h = rng.uniform(17, 31) * K
     style = rng.random()
-    flip = rng.random() < .35  # lower half printed the other way up
+    flip, side = rng.random() < .7, int(rng.integers(4, 6))  # lower half printed the other way up, as on most boards
+    worn = .15 if rng.random() < .35 else 0  # digits that fell off: a 14 without its 4 looks like a 1
     font = str(rng.choice(fonts()))
     thick = rng.uniform(1.3, 3.2) * K
     smooth, aspect = rng.random() < .75, rng.uniform(.75, 1.15)
@@ -116,7 +117,11 @@ def make_texture(seed):
             cv2.putText(p, str(s), (8, hh + 8), f, sc, 255, th, cv2.LINE_AA)
         else:
             p = _font_text(str(s), h, font, outline)
-        turn = a + (np.pi if flip and 5 < i < 15 else 0) + rng.normal(0, .02)
+        if s > 9 and rng.random() < worn:
+            p = p.copy()
+            half = p.shape[1] // 2
+            (p[:, half:] if rng.random() < .7 else p[:, :half])[...] = 0
+        turn = a + (np.pi if flip and side < i < 20 - side else 0) + rng.normal(0, .02)
         _stamp(num, p, r, a, turn)
     if rng.random() < .75:  # the wire hoop the numbers hang from
         for rr in ([rng.uniform(211, 223)] if rng.random() < .8 else [rng.uniform(180, 186), rng.uniform(214, 222)]):

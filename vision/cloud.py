@@ -11,19 +11,24 @@ You pay Modal for the time used. Every job has a time limit, so a stuck one cann
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import modal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 app = modal.App("opendarts")
 vol = modal.Volume.from_name("opendarts", create_if_missing=True)
+FONTS = ["fonts-dejavu", "fonts-freefont-ttf", "fonts-inter", "fonts-jetbrains-mono", "fonts-liberation", "fonts-crosextra-carlito", "fonts-lato", "fonts-open-sans", "fonts-roboto"]
+base = modal.Image.debian_slim(python_version="3.13")
 # the renderer is compiled on the machine that runs it, so never send a ready-made one along
-image = modal.Image.debian_slim(python_version="3.13").apt_install("g++").pip_install("torch", "numpy", "opencv-python-headless").add_local_dir(HERE, "/vision", ignore=["**/*.so", "**/__pycache__", "data", "runs"])
+code = dict(local_path=HERE, remote_path="/vision", ignore=["**/*.so", "**/__pycache__", "data", "runs"])
+draw = base.apt_install("g++", *FONTS).pip_install("numpy", "opencv-python-headless", "pillow").add_local_dir(**code)
+learn = base.pip_install("torch", "numpy", "opencv-python-headless", "pillow", "pandas").add_local_dir(**code)
 
 SETS = {
-    "synth": dict(n=40000, args=["--seed", "11"]),
-    "steep": dict(n=12000, args=["--seed", "12", "--min-tilt", "50", "--max-tilt", "80"]),
-    "group": dict(n=14000, args=["--seed", "13", "--group", "14", "--darts", "3", "--max-tilt", "70"]),
+    "synth": dict(n=80000, args=["--seed", "11"]),
+    "steep": dict(n=30000, args=["--seed", "12", "--min-tilt", "50", "--max-tilt", "80"]),
+    "group": dict(n=30000, args=["--seed", "13", "--group", "14", "--darts", "3", "--max-tilt", "70"]),
 }
 SHARD = 2000
 
@@ -32,7 +37,7 @@ def sh(*a):
     subprocess.run(a, check=True, cwd="/vision")
 
 
-@app.function(image=image, volumes={"/vol": vol}, cpu=8, memory=8192, timeout=40 * 60, max_containers=10)
+@app.function(image=draw, volumes={"/vol": vol}, cpu=8, memory=8192, timeout=40 * 60, max_containers=40)
 def shard(name: str, k: int):
     """One batch of pictures, kept as a single file because thousands of small ones are slow to share."""
     out = f"/vol/data/{name}-{k:03d}.tar"
@@ -45,18 +50,21 @@ def shard(name: str, k: int):
     return out
 
 
-@app.function(image=image, volumes={"/vol": vol}, gpu="L4", cpu=8, memory=24576, timeout=3 * 3600)
-def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, real_share: float, ramp: int):
-    sets = []
-    for f in sorted(os.listdir("/vol/data")):
-        d = f"/tmp/d/{f[:-4]}"
+@app.function(image=learn, volumes={"/vol": vol}, gpu=["A10", "L40S"], cpu=24, memory=65536, timeout=2 * 3600)
+def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, real_share: float, ramp: int, size: int, width: str):
+    files = sorted(f for f in os.listdir("/vol/data") if f.endswith(".tar") and (real_share or f != "deepdarts.tar"))
+
+    def unpack(f):
+        d = "/tmp/d" if f == "deepdarts.tar" else f"/tmp/d/{f[:-4]}"
         os.makedirs(d, exist_ok=True)
         sh("tar", "-xf", f"/vol/data/{f}", "-C", d)
-        if f != "deepdarts.tar":
-            sets += ["--synth", f"{d}/{f.split('-')[0]}"]
+
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(unpack, files))
+    sets = [x for f in files if f != "deepdarts.tar" for x in ("--synth", f"/tmp/d/{f[:-4]}/{f.split('-')[0]}")]
     real = ["--deepdarts", "/tmp/d/deepdarts/deepdarts", "--labels", "/tmp/d/deepdarts/labels.pkl", "--real-share", str(real_share)] if real_share and os.path.exists("/tmp/d/deepdarts") else []
     sh(sys.executable, "-u", "-m", "opendarts_vision.train", task, "--out", f"/vol/runs/{run}/{task}", *sets, *real, *(["--init", f"/vol/runs/{init}/{task}/last.pt"] if init else []),
-       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--workers", "15", "--threads", "2")
+       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--size", str(size), *(["--width", width] if width else []), "--workers", "38", "--threads", "3")
     vol.commit()
 
 
@@ -67,5 +75,5 @@ def render():
 
 
 @app.local_entrypoint()
-def train(task: str = "tip", minutes: float = 30, run: str = "cloud", init: str = "", batch: int = 96, lr: float = 6e-3, real_share: float = 0, ramp: int = 0):
-    fit.remote(task, minutes, run, init, batch, lr, real_share, ramp)
+def train(task: str = "tip", minutes: float = 30, run: str = "cloud", init: str = "", batch: int = 192, lr: float = 6e-3, real_share: float = 0, ramp: int = 0, size: int = 192, width: str = ""):
+    fit.remote(task, minutes, run, init, batch, lr, real_share, ramp, size, width)

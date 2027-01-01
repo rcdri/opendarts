@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch import fx, nn
 
-from .nets import BoardNet, NumberNet, TipNet, fuse
+from .nets import BoardNet, NumberNet, TipNet, fuse, read_net
 
 
 def lower(model, shape):
@@ -86,12 +86,6 @@ def save(model, shape, path):
     return os.path.getsize(path)
 
 
-def load(cls, path):
-    m = cls()
-    m.load_state_dict(torch.load(path)["model"])
-    return m.eval()
-
-
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--models", required=True, help="folder with board, tip and number inside")
@@ -101,7 +95,7 @@ def main():
     for name, cls, shape in (("board", BoardNet, (3, 256, 256)), ("tip", TipNet, (5, 480, 480)), ("number", NumberNet, (3, 32, 32))):
         ck = f"{a.models}/{name}/last.pt"
         if os.path.exists(ck):
-            print(name, save(load(cls, ck), shape, f"{a.out}/{name}.odn"), "bytes")
+            print(name, save(read_net(cls, ck), shape, f"{a.out}/{name}.odn"), "bytes")
 
 
 if __name__ == "__main__":

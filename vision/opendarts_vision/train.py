@@ -64,6 +64,7 @@ def main():
     p.add_argument("--size", type=int, default=192)
     p.add_argument("--focus", type=float, default=.85, help="share of crops placed around a dart")
     p.add_argument("--ramp", type=int, default=0, help="camera damage builds up over this many samples")
+    p.add_argument("--width", help="layer sizes of the dart finder, such as 16,32,56,96,128")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -80,7 +81,10 @@ def main():
         w = [(1 - a.real_share) / len(synth)] * len(synth) + [a.real_share / 2 / (n2 if d["src"] == "d2" else len(rl) - n2) for d in rl]
     N = 10 ** 9 // 8
     ds = {"tip": lambda: data.TipData(items, N, a.size, weights=w, focus=a.focus, ramp=a.ramp), "board": lambda: data.BoardData(items, N), "number": lambda: data.NumberData(items, N)}[a.task]()
-    net = {"tip": TipNet, "board": BoardNet, "number": NumberNet}[a.task]()
+    torch.backends.cudnn.benchmark = True
+    w = tuple(map(int, a.width.split(","))) if a.width and a.task == "tip" else None
+    cls = {"tip": TipNet, "board": BoardNet, "number": NumberNet}[a.task]
+    net = cls(w) if w else cls()
     loss = {"tip": tip_loss, "board": board_loss, "number": number_loss}[a.task]
     if a.init:
         net.load_state_dict(torch.load(a.init, map_location="cpu")["model"])
@@ -117,8 +121,8 @@ def main():
             avg[n] = v if n not in avg else avg[n] * .98 + v * .02
         if k % 200 == 0:
             print(f"step {k} {q * 100:.0f}% {k * a.batch / (time.time() - t0):.1f}/s " + " ".join(f"{n}={v:.4f}" for n, v in avg.items()), flush=True)
-            torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k), f"{a.out}/last.pt")
-    torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k), f"{a.out}/last.pt")
+            torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k, w=w), f"{a.out}/last.pt")
+    torch.save(dict(model={n: v.cpu() for n, v in ema.state_dict().items()}, step=k, w=w), f"{a.out}/last.pt")
     print("TRAIN_DONE", k, flush=True)
 
 
