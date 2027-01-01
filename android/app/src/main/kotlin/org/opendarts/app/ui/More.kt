@@ -75,6 +75,6 @@ fun SettingsScreen(model: Model, nav: Nav) = Page("Settings", nav::back) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Head("About")
-        Txt("opendarts was made by rcdri and Claude. It is free and open source under the MIT licence. Scoring runs on this phone, and matches are saved only here. You can save a backup from the Stats page.", Modifier.widthIn(max = 560.dp))
+        Txt("opendarts was made by rcdri and Claude. It is free and open source under the MIT licence. The caller is Kasane Teto, made with her voice library by Mayo Oyamano and TWINDRILL. That voice is free for non-commercial use only. Scoring runs on this phone, and matches are saved only here. You can save a backup from the Stats page.", Modifier.widthIn(max = 560.dp))
     }
 }

@@ -97,4 +97,4 @@ The most useful thing you can send is a photo it gets wrong. Open an issue with 
 
 ## Licence and credits
 
-MIT. See [NOTICE](NOTICE.md) for the photo collections used to train and test the models.
+MIT, except the caller's voice. That is Kasane Teto, by Mayo Oyamano and TWINDRILL, and is free for non-commercial use only. See [NOTICE](NOTICE.md) for her terms and for the photo collections used to train and test the models.

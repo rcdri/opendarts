@@ -40,7 +40,7 @@ export function Settings() {
         <Toggle on={s.autoNext} set={(v) => set({ autoNext: v })} hint="Fetching your darts starts the next turn. Darts that never reached the board count as 0">Move on by itself</Toggle>
         <Toggle on={s.pad} set={(v) => set({ pad: v })} hint="Type scores in place of tapping the board">Keypad</Toggle>
       </section>
-      <section><h2>About</h2><p>opendarts was made by rcdri and Claude. It is free and open source under the MIT licence. Scoring runs on this device, and matches are saved only here. You can save a backup from the Stats page.</p>{cam.flavour.value && <p class="dim">Engine: {cam.flavour.value}</p>}</section>
+      <section><h2>About</h2><p>opendarts was made by rcdri and Claude. It is free and open source under the MIT licence. The caller is Kasane Teto, made with her voice library by Mayo Oyamano and TWINDRILL. That voice is free for non-commercial use only. Scoring runs on this device, and matches are saved only here. You can save a backup from the Stats page.</p>{cam.flavour.value && <p class="dim">Engine: {cam.flavour.value}</p>}</section>
     </main>
   );
 }

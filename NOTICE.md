@@ -4,4 +4,6 @@
 
 **dartscribe** by Ercan Akyürek, [huggingface.co/datasets/geforcefan/dartscribe](https://huggingface.co/datasets/geforcefan/dartscribe), published under CC BY-SA 4.0. Used only to test the finished models, never to train them. None of its photos are in this repository.
 
+**Kasane Teto** is the voice of the caller. The clips in `app/public/teto` were made with her official English voice library for UTAU, (C) Mayo Oyamano (小山乃舞世) 2008, All Rights Reserved, managed by [TWINDRILL](https://kasaneteto.jp/). They are **not** under this project's MIT licence: her [terms](https://kasaneteto.jp/guideline/voice.html) allow any non-commercial use for free, and ask for permission before commercial use. To sell opendarts or something made from it, delete that folder first: the app then speaks with the phone's own voice. The voice library itself may not be passed on and is not in this repository; `voice/teto.py` makes the clips from your own download of it. **Kokoro** by hexgrad (Apache License 2.0) read the same phrases as an example of British pronunciation: its timing, melody and mouth positions were measured and shape the clips, but no recording of it is in them. opendarts is not made or endorsed by TWINDRILL.
+
 **Archivo** by Omnibus-Type, SIL Open Font License 1.1.
