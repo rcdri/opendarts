@@ -18,7 +18,7 @@ val hostLib = tasks.register<Exec>("hostLib") {
     inputs.dir("native")
     outputs.file(out)
     doFirst { out.parentFile.mkdirs() }
-    commandLine("clang", "-O3", "-march=native", "-ffp-contract=fast", "-shared", "-fPIC", "-I$home/include", "-I$home/include/linux", "-I$home/include/darwin", "-o", out.path, "native/nn.c", "native/jni.c", "-lm")
+    commandLine("clang", "-O3", "-march=native", "-ffp-contract=fast", "-shared", "-fPIC", "-I$home/include", "-I$home/include/linux", "-I$home/include/darwin", "-o", out.path, "native/nn.c", "native/jni.c", "native/pool.c", "-lm", "-lpthread")
 }
 
 tasks.test {

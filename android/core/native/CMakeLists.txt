@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
 project(opendarts C)
-add_library(opendarts SHARED nn.c jni.c)
+add_library(opendarts SHARED nn.c jni.c pool.c)
 target_compile_options(opendarts PRIVATE -O3 -ffp-contract=fast -fvisibility=hidden -Wall)
 target_link_libraries(opendarts PRIVATE m)

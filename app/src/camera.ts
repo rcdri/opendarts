@@ -33,7 +33,7 @@ export const cam = {
 const LONG = 1280;
 let worker: Worker | null = null, ready: Promise<void> | null = null, video: HTMLVideoElement | null = null, canvas: HTMLCanvasElement | null = null, ctx: CanvasRenderingContext2D | null = null;
 let demo: { imgs: HTMLImageElement[]; i: number; at: number } | null = null;
-let timer = 0, waiting = false, lock: { release(): Promise<void> } | null = null;
+let timer = 0, waiting = false, soon = false, lock: { release(): Promise<void> } | null = null;
 let photoDone: ((r: Extract<FromWorker, { t: 'photo' }>) => void) | null = null;
 /** Where each dart the camera reported sits in the match and what was entered, so a better look can correct it. */
 const placed = new Map<number, { i: number; d: Dart }>();
@@ -61,6 +61,7 @@ function step(m: Extract<FromWorker, { t: 'step' }>) {
   cam.status.value = m.step.status;
   cam.H.value = m.H;
   cam.read.value = m.read;
+  soon = m.soon;
   cam.darts.value = m.darts;
   if (m.step.looked) { cam.ms.value = m.ms; cam.tips.value = m.step.tips; shareTips(m.step.tips); }
   for (const e of m.step.events) {
@@ -102,7 +103,7 @@ function tell(t: string) {
 }
 
 function tick() {
-  timer = window.setTimeout(tick, document.hidden ? 1000 : 140);
+  timer = window.setTimeout(tick, document.hidden ? 1000 : soon ? 50 : 140);
   if (waiting) return;
   const src = demo ? demoFrame() : video && video.readyState >= 2 && video.videoWidth ? video : null;
   if (!src) return;

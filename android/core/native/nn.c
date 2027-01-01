@@ -86,9 +86,11 @@ static void tile(const float* pack, int k, const float* w, const float* bias, in
   }
 }
 
-EXPORT(conv1) void conv1(const float* in, float* out, int ci, int co, int n, const float* w, const float* b, int relu) {
+// The heavy kernels can do a part of the work, so that the phone app can share it between processor cores.
+// Pixels from..to, where `from` is a multiple of 8.
+void conv1_part(const float* in, float* out, int ci, int co, int n, const float* w, const float* b, int relu, int from, int to) {
   PACK;
-  for (int x = 0; x < n; x += 8) {
+  for (int x = from; x < to; x += 8) {
     int m = n - x < 8 ? n - x : 8;
     const float* s = in + x;
     float* p = packbuf;
@@ -97,13 +99,14 @@ EXPORT(conv1) void conv1(const float* in, float* out, int ci, int co, int n, con
     tile(packbuf, ci, w, b, co, out + x, n, m, relu);
   }
 }
+EXPORT(conv1) void conv1(const float* in, float* out, int ci, int co, int n, const float* w, const float* b, int relu) { conv1_part(in, out, ci, co, n, w, b, relu, 0, n); }
 
-// 3x3, stride 2, padding 1
-EXPORT(conv3s2) void conv3s2(const float* in, float* out, int ci, int co, int h, int w, const float* wt, const float* b, int relu) {
+// 3x3, stride 2, padding 1. Output rows from..to.
+void conv3s2_part(const float* in, float* out, int ci, int co, int h, int w, const float* wt, const float* b, int relu, int from, int to) {
   int oh = (h + 1) / 2, ow = (w + 1) / 2;
   usize plane = (usize)h * w;
   PACK;
-  for (int y = 0; y < oh; y++)
+  for (int y = from; y < to; y++)
     for (int x = 0; x < ow; x += 8) {
       int m = ow - x < 8 ? ow - x : 8;
       float* p = packbuf;
@@ -124,6 +127,7 @@ EXPORT(conv3s2) void conv3s2(const float* in, float* out, int ci, int co, int h,
       tile(packbuf, 9 * ci, wt, b, co, out + (usize)y * ow + x, (usize)oh * ow, m, relu);
     }
 }
+EXPORT(conv3s2) void conv3s2(const float* in, float* out, int ci, int co, int h, int w, const float* wt, const float* b, int relu) { conv3s2_part(in, out, ci, co, h, w, wt, b, relu, 0, (h + 1) / 2); }
 
 // depthwise k x k, stride 1 or 2. `tmp` holds one padded plane.
 EXPORT(convdw) void convdw(const float* in, float* out, int c, int h, int w, int k, int s, int pad, const float* wt, const float* b, int relu, float* tmp) {
@@ -143,7 +147,23 @@ EXPORT(convdw) void convdw(const float* in, float* out, int c, int h, int w, int
     f4 bias = sp(b[ch]);
     for (int y = 0; y < oh; y++, o += ow) {
       const float* r = tmp + (usize)y * s * pw;
-      for (int x = 0; x < ow; x += 4) {
+      int x = 0;
+      // several groups of pixels at once, because a processor can start the next sum before the last one is done
+      if (s == 1) for (; x + 16 <= ow; x += 16) {
+        f4 a0 = bias, a1 = bias, a2 = bias, a3 = bias;
+        for (int i = 0; i < kk; i++) { const float* z = r + x + off[i]; f4 v = sp(W[i]); a0 = MADD(a0, ld(z), v); a1 = MADD(a1, ld(z + 4), v); a2 = MADD(a2, ld(z + 8), v); a3 = MADD(a3, ld(z + 12), v); }
+        if (relu) { a0 = pos(a0); a1 = pos(a1); a2 = pos(a2); a3 = pos(a3); }
+        st(o + x, a0); st(o + x + 4, a1); st(o + x + 8, a2); st(o + x + 12, a3);
+      } else for (; x + 12 <= ow && x * 2 + k + 23 < pw; x += 12) {
+        f4 a0 = bias, a1 = bias, a2 = bias;
+        for (int i = 0; i < kk; i++) {
+          const float* z = r + 2 * x + off[i]; f4 v = sp(W[i]), e = ld(z + 8), g = ld(z + 16);
+          a0 = MADD(a0, EVEN(ld(z), ld(z + 4)), v); a1 = MADD(a1, EVEN(e, ld(z + 12)), v); a2 = MADD(a2, EVEN(g, ld(z + 20)), v);
+        }
+        if (relu) { a0 = pos(a0); a1 = pos(a1); a2 = pos(a2); }
+        st(o + x, a0); st(o + x + 4, a1); st(o + x + 8, a2);
+      }
+      for (; x < ow; x += 4) {
         f4 a = bias;
         const float* q = r + x * s;
         if (s == 1) for (int i = 0; i < kk; i++) a = MADD(a, ld(q + off[i]), sp(W[i]));
@@ -173,10 +193,11 @@ EXPORT(upadd) void upadd(float* a, const float* b, int c, int h, int w) {
 
 // Perspective warp of an RGBA photo into planar RGB scaled to -1..1. m maps output pixel -> photo pixel (row major 3x3).
 // ss > 1 averages ss x ss samples per output pixel, for shrinking. Outside the photo is black, as in training.
-EXPORT(warp) void warp(const u8* src, int sw, int sh, const float* m, float* out, int dw, int dh, int ss) {
+// Output rows from..to.
+void warp_part(const u8* src, int sw, int sh, const float* m, float* out, int dw, int dh, int ss, int from, int to) {
   usize pl = (usize)dw * dh;
   float inv = 1.0f / ss, norm = 2.0f / 255.0f / (ss * ss);
-  for (int y = 0; y < dh; y++)
+  for (int y = from; y < to; y++)
     for (int x = 0; x < dw; x++) {
       f4 acc = sp(0);
       for (int j = 0; j < ss; j++)
@@ -199,6 +220,7 @@ EXPORT(warp) void warp(const u8* src, int sw, int sh, const float* m, float* out
       out[o] = acc[0] * norm - 1; out[o + pl] = acc[1] * norm - 1; out[o + 2 * pl] = acc[2] * norm - 1;
     }
 }
+EXPORT(warp) void warp(const u8* src, int sw, int sh, const float* m, float* out, int dw, int dh, int ss) { warp_part(src, sw, sh, m, out, dw, dh, ss, 0, dh); }
 
 // Tiny grey thumbnail used to notice movement. Averages step x step blocks of the green channel.
 EXPORT(thumb) void thumb(const u8* src, int sw, int sh, u8* out, int tw, int th) {

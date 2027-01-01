@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,8 +30,8 @@ val COLORS = listOf("#c21f32", "#0e754c", "#1d5bb8", "#8f6300", "#7a3b8f", "#0d7
 private const val ID = "abcdefghijklmnopqrstuvwxyz0123456789"
 fun uid() = String(CharArray(8) { ID[Random.nextInt(ID.length)] })
 
-/** [lens] is the id of the chosen camera, or empty for the normal one on the back. */
-data class Settings(val voice: Boolean = true, val autoNext: Boolean = true, val pad: Boolean = false, val camera: Boolean = false, val lens: String = "", val relay: String = "")
+/** [lens] is the id of the chosen camera, or empty for the normal one on the back, and [zoom] how far it is zoomed in. */
+data class Settings(val voice: Boolean = true, val autoNext: Boolean = true, val pad: Boolean = false, val camera: Boolean = false, val lens: String = "", val zoom: Float = 1f, val relay: String = "")
 
 /** Everything the app remembers, as small files in its private folder. Nothing leaves the phone. */
 class Store(private val dir: File) {
@@ -50,11 +51,11 @@ class Store(private val dir: File) {
         val o = read("settings")?.jsonObject ?: return@safe Settings()
         fun yes(k: String, d: Boolean) = o[k]?.jsonPrimitive?.booleanOrNull ?: d
         fun text(k: String) = o[k]?.jsonPrimitive?.contentOrNull ?: ""
-        Settings(yes("voice", true), yes("autoNext", true), yes("pad", false), yes("camera", false), text("lens"), text("relay"))
+        Settings(yes("voice", true), yes("autoNext", true), yes("pad", false), yes("camera", false), text("lens"), o["zoom"]?.jsonPrimitive?.floatOrNull ?: 1f, text("relay"))
     })
     var settings: Settings
         get() = settingsState.value
-        set(s) { settingsState.value = s; write("settings", buildJsonObject { put("voice", s.voice); put("autoNext", s.autoNext); put("pad", s.pad); put("camera", s.camera); put("lens", s.lens); put("relay", s.relay) }) }
+        set(s) { settingsState.value = s; write("settings", buildJsonObject { put("voice", s.voice); put("autoNext", s.autoNext); put("pad", s.pad); put("camera", s.camera); put("lens", s.lens); put("zoom", s.zoom); put("relay", s.relay) }) }
 
     private val playersState = mutableStateOf(safe(emptyList<Player>()) { read("players")?.jsonArray?.map { Codec.player(it.jsonObject) } ?: emptyList() })
     var players: List<Player>

@@ -15,9 +15,11 @@ object Native {
     /** Copies an RGBA picture whose rows may have padding at the end. */
     external fun frame(src: ByteBuffer, rowStride: Int, w: Int, h: Int, to: Long)
 
+    /** How many processor cores share the work below. */
+    external fun cores(): Int
     external fun conv1(i: Long, o: Long, ci: Int, co: Int, n: Int, w: Long, b: Long, relu: Int)
     external fun conv3s2(i: Long, o: Long, ci: Int, co: Int, h: Int, w: Int, wt: Long, b: Long, relu: Int)
-    external fun convdw(i: Long, o: Long, c: Int, h: Int, w: Int, k: Int, s: Int, p: Int, wt: Long, b: Long, relu: Int, tmp: Long)
+    external fun convdw(i: Long, o: Long, c: Int, h: Int, w: Int, k: Int, s: Int, p: Int, wt: Long, b: Long, relu: Int, tmp: Long, pad: Long)
     external fun add(a: Long, b: Long, n: Int)
     external fun upadd(a: Long, b: Long, c: Int, h: Int, w: Int)
     external fun warp(src: Long, sw: Int, sh: Int, m: FloatArray, out: Long, dw: Int, dh: Int, ss: Int)

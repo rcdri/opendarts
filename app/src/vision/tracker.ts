@@ -9,7 +9,7 @@ export interface Eyes {
   setFrame(f: Frame): void;
   thumb(w: number, h: number): Uint8Array;
   look(H: M3, thresh?: number): Look;
-  locate(up?: Up): { H: M3; margin: number; read?: boolean } | null;
+  locate(up?: Up): { H: M3; margin: number; read?: boolean; agree: number } | null;
 }
 
 export interface Seen {
@@ -45,8 +45,12 @@ export type Status = 'searching' | 'moving' | 'watching' | 'full';
 export interface Step { status: Status; events: Event[]; looked: boolean; tips: Tip[] }
 
 const TW = 96, TH = 96;
+/** More than this share of the board has to change before it counts as movement, and before it is worth a look. */
+const MOVE = 0.004, STIR = 0.0015;
 /** A dart landing or dropping changes a small part of the picture for a moment. A hand changes a lot, for longer. */
-const BRIEF = 650, SMALL = 0.12, VISIT = 1500;
+const BRIEF = 650, SMALL = 0.03, VISIT = 1500;
+/** While the picture keeps changing a little, because the board or the phone wobbles, look this often: just after a throw, and later on. */
+const SHAKY = 450, SHAKY_LATER = 1200;
 /** How long a dart has to be gone before it counts as fallen: after a brief flicker, and when a hand may be involved. */
 const GONE = 1500, GONE_HAND = 6000;
 /** ... and when a hand took at least two of them and left something behind. */
@@ -75,16 +79,23 @@ export class Tracker {
   /** Darts still expected this turn. New ones are ignored once it reaches 0, until the board is cleared. */
   room = 3;
   private prev: Uint8Array | null = null;
+  private prevAt = 0;
   private mask: Uint8Array | null = null;
   private still = 0;
   private dirty = true;
   private empty = 0;
   private bad = 0;
+  /** How well the wires usually fit, from 0 to 1. */
+  private fit = 0;
   private lastLook = -1e9;
   private id = 1;
   private now = 0;
   private turnAt = 0;
   private blank = 0;
+  /** When the picture last changed clearly, even if only because it wobbled, and when it last changed at all. */
+  private shook = -1e9;
+  private stir = -1e9;
+  private stirred = false;
   /** The last stretch of movement that was more than a dart landing or dropping. */
   private hand = 0;
   /** The board without the darts of this turn. Only what differs from it can be a dart. */
@@ -93,6 +104,10 @@ export class Tracker {
   /** The board as it was before the last movement, and the newest view with the movement it came after. */
   private before: Uint8Array | null = null;
   private last: { v: Uint8Array; move: number } | null = null;
+  /** Darts from this number on landed after `before`. */
+  private mark = 1;
+  /** A dart was called, and the board with it has not been looked at in peace yet. */
+  private fresh = false;
   private move: Motion = { id: 0, from: -1e9, to: -1e9, peak: 0, armed: false, spent: true };
   /** Extra opinion from a second camera, refreshed from outside. */
   merge: ((tips: Tip[]) => Tip[]) | null = null;
@@ -111,7 +126,7 @@ export class Tracker {
     this.up = { x: (t[0] - c[0]) / n, y: (t[1] - c[1]) / n, sure: sure || !!this.up?.sure, turned: this.up?.turned };
     this.mask = null;
     this.dirty = true;
-    this.bad = 0;
+    this.bad = this.fit = 0;
   }
 
   /** Start over from nothing, including which way up the board is. */
@@ -137,19 +152,38 @@ export class Tracker {
     this.mask = m;
   }
 
-  private motion(f: Frame): number {
+  /**
+   * How much of the board changed since the last picture. `any` counts every change. A dart that hits makes the board and often
+   * the phone wobble for seconds, and along every edge that looks like a change. So `real` leaves out what the spots right
+   * next to it can explain: moving by less than one cell only mixes neighbours.
+   */
+  private motion(f: Frame): { any: number; real: number } {
     const t = this.eyes.thumb(TW, TH), p = this.prev;
-    this.prev = t;
-    if (!p) return 1;
+    // pictures can come quickly, but always compare with one that is a moment old, or slow movement would go unnoticed
+    if (!p || this.now - this.prevAt >= 100) { this.prev = t; this.prevAt = this.now; }
+    if (!p) return { any: 1, real: 1 };
     this.area(f);
     // take out changes in overall brightness, which cheap cameras make all the time
-    let n = 0, mean = 0;
-    for (let i = 0; i < t.length; i++) if (!this.mask || this.mask[i]) { mean += t[i] - p[i]; n++; }
-    mean /= Math.max(1, n);
-    let c = 0;
-    for (let i = 0; i < t.length; i++) if (!this.mask || this.mask[i]) if (Math.abs(t[i] - p[i] - mean) > 9) c++;
-    return c / Math.max(1, n);
+    const bins = new Int32Array(511);
+    let n = 0, mid = -255, any = 0, real = 0;
+    for (let i = 0; i < t.length; i++) if (!this.mask || this.mask[i]) { bins[t[i] - p[i] + 255]++; n++; }
+    for (let s = bins[0]; 2 * s < n; s += bins[mid + 255]) mid++;
+    /** How far a value is from everything around the same place in the other picture. */
+    const beyond = (v: number, q: Uint8Array, i: number) => {
+      const x = i % TW, y = (i - x) / TW;
+      let lo = 255, hi = 0;
+      for (let b = y && y - 1; b <= y + 1 && b < TH; b++) for (let a = x && x - 1; a <= x + 1 && a < TW; a++) { const u = q[b * TW + a]; if (u < lo) lo = u; if (u > hi) hi = u; }
+      return Math.max(lo - v, v - hi) - 0.3 * (hi - lo);
+    };
+    for (let i = 0; i < t.length; i++) if (!this.mask || this.mask[i]) if (Math.abs(t[i] - p[i] - mid) > 9) {
+      any++;
+      if (beyond(t[i] - mid, p, i) > 9 || beyond(p[i] + mid, t, i) > 9) real++;
+    }
+    return { any: any / Math.max(1, n), real: real / Math.max(1, n) };
   }
+
+  /** True while something is going on, so the next picture should come quickly. The rest of the time a few pictures a second do, which saves the battery. */
+  get soon() { return !!this.H && (this.now - this.move.to < 3000 || this.darts.some((d) => !d.told)); }
 
   private brief() { return this.move.to - this.move.from <= BRIEF && this.move.peak <= SMALL; }
 
@@ -165,8 +199,10 @@ export class Tracker {
       this.lock(q.H);
       events.push({ t: 'found' });
     }
-    const m = this.motion(f);
-    if (m > 0.004) {
+    const { any, real: m } = this.motion(f), jolt = any > MOVE && now - this.shook > 500;
+    if (any > MOVE) this.shook = now;
+    if (any > STIR) { if (now - this.stir > 500) this.dirty = true; this.stirred = true; this.stir = now; }
+    if (m > MOVE || jolt) {
       this.still = 0;
       this.dirty = true;
       this.blank = 0;
@@ -179,25 +215,34 @@ export class Tracker {
     const status = (): Status => (this.room <= 0 ? 'full' : 'watching');
     const unsure = this.darts.some((d) => !d.told || (d.n < 3 && !d.missed)) || this.empty > 0 || this.blank === 1 || this.bad > 0
       || (now - this.lastLook > 450 && this.darts.some((d) => d.missed && !d.fell && !d.under));
+    const shaky = this.stirred && now - this.lastLook > (now - this.move.to < 5000 ? SHAKY : SHAKY_LATER);
     // look when something changed, while unsure, and now and then in case a change was too small to notice
-    if (this.still < 2 || !(this.dirty || unsure || now - this.lastLook > 2500)) return done(status());
+    if ((this.brief() ? now - this.move.to < 90 : this.still < 2 || now - this.move.to < 250) || !(this.dirty || unsure || shaky || now - this.lastLook > 2500)) return done(status());
     this.lastLook = now;
-    this.dirty = false;
+    this.dirty = this.stirred = false;
     const q = this.eyes.look(this.H!, FAINT);
-    if (q.agree < 0.25) {
-      // the board is covered or the phone was knocked
+    const gone = q.agree < 0.25;
+    if (gone || q.agree < 0.75 * this.fit) {
+      // The board is covered, or the phone was knocked. Rings look alike, so wires that fit much worse than before can be the wrong ones.
       if (++this.bad >= 4) {
         this.bad = 0;
         const again = this.eyes.locate(this.up);
-        if (again) { this.lock(again.H); this.dirty = true; } else { this.H = null; events.push({ t: 'lost' }); }
+        this.dirty = true;
+        if (again && (gone || again.agree > q.agree + 0.1)) this.lock(again.H);
+        else if (gone) { this.H = null; events.push({ t: 'lost' }); }
+        else this.fit = q.agree; // it is where we thought, only harder to see now
       }
       return done(status(), true);
     }
     this.bad = 0;
+    this.fit = Math.max(this.fit, q.agree);
     if (this.up) this.up.turned = q.turned;
     if (q.moved > 0.6) { this.H = q.H; this.mask = null; }
     this.view = q.view;
-    if (q.view) { if (this.last && this.last.move !== this.move.id) this.before = this.last.v; this.last = { v: q.view, move: this.move.id }; }
+    if (q.view) {
+      if (this.last && this.last.move !== this.move.id) { this.before = this.last.v; this.mark = this.id; }
+      this.last = { v: q.view, move: this.move.id };
+    }
     const own = this.sift(q.tips), tips = this.merge ? this.merge(own) : own;
     this.take(tips, events);
     return done(status(), true, tips);
@@ -210,19 +255,28 @@ export class Tracker {
     if (!this.base) {
       // just started, or the camera moved: only clear darts count until the board has been seen empty
       const t = this.darts.length ? tips : tips.filter((q) => q.conf >= 0.5 && !q.hidden);
-      if (!t.length && !this.darts.length) this.base = v;
+      if (!t.length && !this.darts.length) { this.base = v; this.settle(); }
       return t;
     }
     const c = new Change(v, this.base);
     const t = c.usual > 15 ? tips // the light changed too much to tell
-      : tips.filter((q) => this.darts.some((d) => Math.hypot(d.x - q.x, d.y - q.y) < 9) || c.at(q.x, q.y) >= (q.hidden || q.conf < 0.6 ? Math.max(12, 2.6 * c.usual) : Math.max(8, 2 * c.usual)));
+      : tips.filter((q) => this.darts.some((d) => Math.hypot(d.x - q.x, d.y - q.y) < 9) || Math.max(c.at(q.x, q.y), c.body(q)) >= (q.hidden || q.conf < 0.45 ? Math.max(12, 2.6 * c.usual) : Math.max(8, 2 * c.usual)));
     if (!t.length && !this.darts.length && !c.any()) this.base = v; // keep up with slow changes of the light
     return t;
+  }
+
+  /** Everything on the board is known. Only what changes from here on can be a dart, even if it lands without a visible movement. */
+  private settle() {
+    if (!this.view) return;
+    this.before = this.view; this.mark = this.id; this.fresh = false;
+    this.move = { ...this.move, id: this.move.id + 1, from: this.move.to, peak: 0 };
+    this.last = { v: this.view, move: this.move.id };
   }
 
   /** The board is as good as empty. */
   private clear(events: Event[]) {
     this.darts = []; this.empty = 0; this.turnAt = this.now; this.move.spent = true; this.base = this.view ?? null;
+    this.settle();
     events.push({ t: 'cleared' });
   }
 
@@ -273,7 +327,7 @@ export class Tracker {
       return;
     }
     this.empty = 0;
-    if (!tips.length && !up.length && this.room > 0 && this.move.armed && !this.move.spent && this.move.peak >= 0.1 && this.move.to - this.move.from >= VISIT && ++this.blank >= 2) {
+    if (!tips.length && !up.length && this.room > 0 && this.move.armed && !this.move.spent && this.move.peak >= SMALL && this.move.to - this.move.from >= VISIT && ++this.blank >= 2) {
       this.move.spent = true;
       this.blank = 0;
       this.base = this.view ?? null;
@@ -292,8 +346,10 @@ export class Tracker {
       if (d.n < need) continue;
       d.told = true;
       this.room--;
+      this.fresh = true;
       events.push({ t: 'dart', id: d.id, dart: hit(d.x, d.y), conf: d.conf });
     }
+    if (this.fresh && this.darts.every((d) => d.told && !d.missed && (d.n >= 3 || d.fell))) this.settle();
   }
 
   /**
@@ -307,16 +363,20 @@ export class Tracker {
     // while someone is taking darts out nothing new lands, and a hand can look like a dart
     if (hand && (c.share() > COVER || this.darts.some((d) => d.told && !d.fell && d.missed && !d.under))) return [];
     const lim = Math.max(12, 2.5 * c.usual);
-    let n = this.darts.filter((d) => d.born === this.move.id).length;
-    return fresh.map((t) => { const inside = Math.hypot(t.x, t.y) < R.d1 + 3, k = c.at(t.x, t.y) / lim; return { t, inside, k, s: t.conf * (inside ? 1 : 0.5) * Math.min(1, k / 1.5) }; })
-      .sort((a, b) => b.s - a.s)
-      .filter(({ t, inside, k }) => {
-        // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
-        const need = k < 1 ? (inside ? 0.8 : 2) : n ? 0.5 : !inside ? 0.3 : k < 1.5 ? 0.2 : 0;
-        if (t.conf < Math.max(need, hand ? SURE : 0)) return false;
-        n++;
-        return true;
-      }).map((q) => q.t);
+    const all = fresh.map((t) => { const inside = Math.hypot(t.x, t.y) < R.d1 + 3, k = c.at(t.x, t.y) / lim; return { t, inside, k, s: t.conf * (inside ? 1 : 0.5) * Math.min(1, k / 1.5) }; }).sort((a, b) => b.s - a.s);
+    // a faint one that has not been called yet makes way for a clearly better one
+    if (all.length && all[0].k >= 1) this.darts = this.darts.filter((d) => d.told || d.id < this.mark || d.conf >= 0.5 || all[0].s < 1.5 * d.conf);
+    let n = this.darts.filter((d) => d.id >= this.mark).length;
+    const sure = all.filter(({ t, inside, k }) => {
+      // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
+      const need = k < 1 ? (inside ? 0.8 : 2) : n ? 0.5 : !inside ? 0.3 : k < 1.5 ? 0.2 : 0;
+      if (t.conf < Math.max(need, hand ? SURE : 0)) return false;
+      n++;
+      return true;
+    });
+    // no tip where something changed, but maybe one that hardly shows, with a new barrel behind it
+    if (!n && !hand) { const q = all.filter(({ t, inside }) => inside && t.conf >= 0.2 && c.body(t) >= 1.5 * lim).sort((a, b) => b.t.conf - a.t.conf)[0]; if (q) sure.push(q); }
+    return sure.map((q) => q.t);
   }
 
   /** Is a dart we can't see behind a newer one? */

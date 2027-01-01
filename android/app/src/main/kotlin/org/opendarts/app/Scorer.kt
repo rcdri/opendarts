@@ -50,8 +50,10 @@ import org.opendarts.vision.Tip
 import org.opendarts.vision.Tracker
 import org.opendarts.vision.Up
 import org.opendarts.vision.fuse
+import org.opendarts.vision.mul
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -112,6 +114,8 @@ class Scorer(private val app: Application, private val live: Live, private val r
     // ---- shared ----
     /** True when the last picture has been dealt with completely, including what it changed in the match. */
     @Volatile private var idle = true
+    /** True when the next picture should not wait, because something just happened at the board. */
+    @Volatile private var soon = false
     /** Goes up when the camera stops, so that late answers are ignored. */
     @Volatile private var session = 0
     private var spare: Pixels? = null
@@ -149,6 +153,7 @@ class Scorer(private val app: Application, private val live: Live, private val r
             try {
                 if (seenSize != p.w to p.h) { seenSize = p.w to p.h; tracker.forget() } // the phone was turned
                 val step = tracker.push(p.frame, t0.toDouble())
+                soon = tracker.soon
                 val h = tracker.h; val read = tracker.read; val d = tracker.darts.filter { !it.fell }; val at = d.map { P2(it.x, it.y) }; val told = d.any { it.told }; val ms = now() - t0
                 main.post { if (s == session) { size = Size(p.w, p.h); show(step, h, read, at, told, ms) }; idle = true }
             } catch (e: Throwable) {
@@ -158,6 +163,8 @@ class Scorer(private val app: Application, private val live: Live, private val r
     }
 
     private fun show(step: Step, h: M3?, read: Boolean, at: List<P2>, told: Boolean, ms: Long) {
+        // Android forgets the zoom every time the camera starts, also when the app comes back from the background
+        camera?.cameraInfo?.zoomState?.value?.let { if (abs(it.zoomRatio - zoom.third) > .01f) applyZoom() }
         status = step.status; this.h = h; this.read = read; darts = at; occupied = told
         if (step.looked) { this.ms = ms; rooms.shareTips(step.tips) }
         live.table.seen(step.events)
@@ -205,14 +212,37 @@ class Scorer(private val app: Application, private val live: Live, private val r
         p.unbindAll()
         val c = p.bindToLifecycle(owner!!, CameraSelector.Builder().addCameraFilter { l -> l.filter { id(it) == id(pick) } }.build(), a)
         analysis = a; camera = c
-        c.cameraInfo.zoomState.value?.let { zoom = Triple(it.minZoomRatio, minOf(it.maxZoomRatio, 5f), 1f) }
+        c.cameraInfo.zoomState.value?.let { val most = minOf(it.maxZoomRatio, 10f); zoom = Triple(it.minZoomRatio, most, live.settings.zoom.coerceIn(it.minZoomRatio, most)) }
+        seenZoom = 1f
     }
 
     fun useLens(id: String) {
-        live.settings = live.settings.copy(lens = id)
+        live.settings = live.settings.copy(lens = id, zoom = 1f)
         if (on && !demo) try { relock(null); bind(id) } catch (e: Exception) { error = "That camera could not be started."; stop() }
     }
-    fun setZoom(z: Float) { val v = z.coerceIn(zoom.first, zoom.second); zoom = zoom.copy(third = v); camera?.cameraControl?.setZoomRatio(v) }
+    /** The zoom at which the board was last placed. */
+    private var seenZoom = 1f
+    fun setZoom(z: Float) {
+        val v = z.coerceIn(zoom.first, zoom.second)
+        if (v == zoom.third) return
+        zoom = zoom.copy(third = v)
+        applyZoom()
+        main.removeCallbacks(saveZoom); main.postDelayed(saveZoom, 800)
+    }
+    private fun applyZoom() {
+        val v = zoom.third; val f = camera?.cameraControl?.setZoomRatio(v) ?: return
+        f.addListener({
+            // a newer wish cancels this one, and then that one tells where the board went
+            if (camera == null || runCatching { f.get() }.isFailure) return@addListener
+            val k = (v / seenZoom).toDouble(); val w = size.width / 2.0; val t = size.height / 2.0
+            seenZoom = v
+            val m = doubleArrayOf(k, 0.0, w - k * w, 0.0, k, t - k * t, 0.0, 0.0, 1.0)
+            h = h?.let { mul(m, it) }
+            // everything moves away from the middle of the picture, so the board doesn't have to be searched for
+            work.execute { tracker.shift(m) }
+        }, { main.post(it) })
+    }
+    private val saveZoom = Runnable { live.settings = live.settings.copy(zoom = zoom.third) }
 
     private val views = arrayOfNulls<Bitmap>(3)
     private var view = 0
@@ -235,7 +265,7 @@ class Scorer(private val app: Application, private val live: Live, private val r
                 Native.frame(plane.buffer, plane.rowStride, w, h, q.at)
                 score(q)
             }
-            val rest = (if (watched) 50 else 130) - (now() - t0)
+            val rest = (if (watched || soon) 50 else 130) - (now() - t0)
             if (rest > 0) SystemClock.sleep(rest)
         }
     }

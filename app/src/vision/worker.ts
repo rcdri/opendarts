@@ -14,7 +14,7 @@ export type ToWorker =
 export type FromWorker =
   | { t: 'ready'; flavour: string }
   | { t: 'error'; message: string }
-  | { t: 'step'; step: Step; H: M3 | null; read: boolean; darts: Seen[]; ms: number; buf: ArrayBuffer }
+  | { t: 'step'; step: Step; H: M3 | null; read: boolean; soon: boolean; darts: Seen[]; ms: number; buf: ArrayBuffer }
   | { t: 'photo'; H: M3 | null; tips: Tip[]; sure: boolean; ms: number };
 
 const post = (m: FromWorker, tr: Transferable[] = []) => (self as unknown as Worker).postMessage(m, tr);
@@ -36,7 +36,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     if (!det || !tr) return;
     if (m.t === 'frame') {
       const t0 = performance.now(), f: Frame = { data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h }, step = tr.push(f, m.now);
-      post({ t: 'step', step, H: tr.H, read: tr.read, darts: tr.darts.filter((d) => !d.fell), ms: performance.now() - t0, buf: m.buf }, [m.buf]);
+      post({ t: 'step', step, H: tr.H, read: tr.read, soon: tr.soon, darts: tr.darts.filter((d) => !d.fell), ms: performance.now() - t0, buf: m.buf }, [m.buf]);
     } else if (m.t === 'photo') {
       const t0 = performance.now();
       det.setFrame({ data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h });

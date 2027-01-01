@@ -66,12 +66,12 @@ class Net(file: ByteArray) {
             own[t] = m; s[t]!!.at = m.at
         }
         take(0)
-        val pad = Native.alloc(tmp + 64); val steps = mutableListOf<() -> Unit>()
+        val one = (tmp + 127) / 64 * 64; val pad = Native.alloc(one * Native.cores()); val steps = mutableListOf<() -> Unit>()
         ops.forEachIndexed { i, o ->
             if (o.kind == "conv" || o.kind == "copy") take(o.o)
             val a = s[o.a]!!; val ap = a.at; val dp = s[o.o]!!.at; val b = if (o.b >= 0) s[o.b]!! else a; val bp = b.at; val n = a.c * a.h * a.w
             steps.add(when {
-                o.kind == "conv" && o.g > 1 -> ({ Native.convdw(ap, dp, a.c, a.h, a.w, o.k, o.s, o.p, o.weights, o.bias, o.relu, pad) })
+                o.kind == "conv" && o.g > 1 -> ({ Native.convdw(ap, dp, a.c, a.h, a.w, o.k, o.s, o.p, o.weights, o.bias, o.relu, pad, one / 4) })
                 o.kind == "conv" && o.k == 1 -> ({ Native.conv1(ap, dp, a.c, o.co, a.h * a.w, o.weights, o.bias, o.relu) })
                 o.kind == "conv" -> ({ Native.conv3s2(ap, dp, a.c, o.co, a.h, a.w, o.weights, o.bias, o.relu) })
                 o.kind == "copy" -> ({ Native.copy(ap, dp, a.bytes) })

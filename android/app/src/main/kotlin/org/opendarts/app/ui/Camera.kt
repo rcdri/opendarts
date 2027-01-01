@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,10 +64,14 @@ import org.opendarts.vision.fromFour
 import org.opendarts.vision.mul
 import org.opendarts.vision.rot
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -88,9 +93,12 @@ private fun DrawScope.write(text: TextMeasurer, t: String, p: Offset, c: Color, 
 }
 
 @Composable
-private fun Picture(im: ImageBitmap?, w: Int, h: Int, board: M3?, tips: List<P2>, names: List<Dart>? = null, edit: ((M3) -> Unit)? = null) = BoxWithConstraints(Modifier.fillMaxWidth(), Alignment.Center) {
-    val text = rememberTextMeasurer(60); val most = LocalConfiguration.current.screenHeightDp.dp * .58f; val now by rememberUpdatedState(board); val send by rememberUpdatedState(edit)
-    Box(Modifier.width(minOf(maxWidth, most * (w.toFloat() / h))).aspectRatio(w.toFloat() / h).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+private fun Picture(im: ImageBitmap?, w: Int, h: Int, board: M3?, tips: List<P2>, names: List<Dart>? = null, edit: ((M3) -> Unit)? = null, pinch: ((Float) -> Unit)? = null) = BoxWithConstraints(Modifier.fillMaxWidth(), Alignment.Center) {
+    val text = rememberTextMeasurer(60); val most = LocalConfiguration.current.screenHeightDp.dp * .58f; val now by rememberUpdatedState(board); val send by rememberUpdatedState(edit); val zoom by rememberUpdatedState(pinch)
+    Box(Modifier.width(minOf(maxWidth, most * (w.toFloat() / h))).aspectRatio(w.toFloat() / h).clip(RoundedCornerShape(14.dp)).background(Color.Black).then(if (pinch == null) Modifier else Modifier.pointerInput(Unit) {
+        // one finger still scrolls the page
+        awaitEachGesture { do { val e = awaitPointerEvent(); if (e.changes.count { it.pressed } > 1) { val k = e.calculateZoom(); if (k != 1f) zoom?.invoke(k); e.changes.forEach { it.consume() } } } while (e.changes.any { it.pressed }) }
+    })) {
         if (im != null) Image(im, "What the camera sees", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
         if (board != null) Canvas(Modifier.fillMaxSize().then(if (edit == null) Modifier else Modifier.pointerInput(w, h) {
             awaitEachGesture {
@@ -121,18 +129,38 @@ fun verdict(h: M3?, read: Boolean): String {
     // the board is an ellipse in the picture: how round, and how big
     val s = a0 * a0 + a1 * a1 + b0 * b0 + b1 * b1; val d = a0 * b1 - a1 * b0; val q = sqrt(max(0.0, s * s - 4 * d * d)); val big = sqrt((s + q) / 2); val small = sqrt(max(0.0, (s - q) / 2))
     return when {
-        3.4 * big < 260 -> "Board found, but it is small in the picture. Move closer for better accuracy."
+        3.4 * big < 260 -> "Board found, but it is small in the picture. Zoom in or move closer for better accuracy."
         small / big < .35 -> "Board found. This is a very steep angle, so darts can hide each other."
         !read -> "Board found, but I can't read its numbers, so I took the top as 20. Turn it below if that is wrong."
         else -> "Board found. Check that the 20 sits on the 20."
     }
 }
 
+/** How much further the camera can zoom in, towards the middle of the picture, until the board fills it. Below 1 when it has to zoom out. */
+fun fit(m: M3, w: Int, h: Int): Double {
+    val far = (0 until 24).maxOf { val p = polar(R.BOARD, it * 15.0).let { q -> at(m, q.x, q.y) }; max(abs(p.x / w - .5), abs(p.y / h - .5)) }
+    return .48 / far
+}
+
+/** One small step of zoom. */
+private const val TICK = 1.03f
+private fun ticks(k: Float) = (ln(k) / ln(TICK)).roundToInt()
+
+/** [z] holds the widest zoom, the strongest one and the one in use. */
+@Composable
+fun Zoom(z: Triple<Float, Float, Float>, set: (Float) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val top = ticks(z.second / z.first); val i = ticks(z.third / z.first).coerceIn(0, top); fun go(t: Int) = set(if (t >= top) z.second else z.first * TICK.pow(t))
+    Btn({ go(i - 1) }, enabled = z.third > z.first, label = "Wider") { Txt("−", style = Type.head) }
+    Box(Modifier.weight(1f)) { Slider(i, 0, top, "Zoom", ::go) }
+    Btn({ go(i + 1) }, enabled = z.third < z.second, label = "Closer") { Txt("+", style = Type.head) }
+    Txt("%.1f×".format(z.third), Modifier.widthIn(min = 44.dp), Type.strong)
+}
+
 @Composable
 private fun Live(model: Model, nav: Nav) {
-    val cam = model.scorer; var edit by remember { mutableStateOf(false) }; val h = cam.h; val running = model.live.match != null
+    val cam = model.scorer; var edit by remember { mutableStateOf(false) }; val h = cam.h; val z = cam.zoom; val running = model.live.match != null
     DisposableEffect(Unit) { cam.watched = true; onDispose { cam.watched = false } }
-    Picture(cam.picture, cam.size.width, cam.size.height, h, cam.darts, edit = if (edit) cam::preview else null)
+    Picture(cam.picture, cam.size.width, cam.size.height, h, cam.darts, edit = if (edit) cam::preview else null, pinch = if (cam.demo) null else { k -> cam.setZoom(cam.zoom.third * k) })
     Txt(verdict(h, cam.read), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.strong)
     Btn(if (running) "Back to the game" else "Done", { if (running) nav.play() else nav.home() }, Modifier.fillMaxWidth(), Kind.BIG)
     if (h != null && !cam.demo) Flow {
@@ -141,11 +169,10 @@ private fun Live(model: Model, nav: Nav) {
         Btn({ cam.relock(mul(h, rot(18 * PI / 180))) }) { Icon("turn", flip = true); Txt("Turn right", style = Type.strong) }
         Btn(if (edit) "Save position" else "Adjust by hand", { if (edit) cam.relock(cam.h); edit = !edit }, on = edit)
         Btn("Find again", { edit = false; cam.relock(null) })
+        val k = fit(h, cam.size.width, cam.size.height).toFloat().coerceAtMost(z.second / z.third)
+        if (k > 1.05f || (k < .97f && z.third > z.first)) Btn("Zoom to fit", { cam.setZoom(z.third * k) })
     }
-    val z = cam.zoom
-    if (!cam.demo && z.second > z.first + .1f) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Btn("Wider", { cam.setZoom(z.third / 1.2f) }, enabled = z.third > z.first); Btn("Closer", { cam.setZoom(z.third * 1.2f) }, enabled = z.third < z.second); Dim("Zoom %.1f".format(z.third))
-    }
+    if (!cam.demo && z.second > z.first + .1f) Zoom(z, cam::setZoom)
     if (!cam.demo && cam.lenses.size > 1) Pick("Camera", model.live.settings.lens.ifEmpty { cam.lenses.first().id }, cam.lenses.map { it.id to it.name }) { cam.useLens(it) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Btn("Turn camera off", { cam.stop(); model.live.settings = model.live.settings.copy(camera = false) })

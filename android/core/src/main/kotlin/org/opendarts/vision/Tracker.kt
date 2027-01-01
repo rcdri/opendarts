@@ -47,10 +47,16 @@ class Step(val status: Status, val events: List<Event>, val looked: Boolean, val
 
 private const val TW = 96
 private const val TH = 96
+/** More than this share of the board has to change before it counts as movement, and before it is worth a look. */
+private const val MOVE = .004
+private const val STIR = .0015
 /** A dart landing or dropping changes a small part of the picture for a moment. A hand changes a lot, for longer. */
 private const val BRIEF = 650
-private const val SMALL = .12
+private const val SMALL = .03
 private const val VISIT = 1500
+/** While the picture keeps changing a little, because the board or the phone wobbles, look this often: just after a throw, and later on. */
+private const val SHAKY = 450
+private const val SHAKY_LATER = 1200
 /** How long a dart has to be gone before it counts as fallen: after a brief flicker, and when a hand may be involved. */
 private const val GONE = 1500
 private const val GONE_HAND = 6000
@@ -88,16 +94,23 @@ class Tracker(private val eyes: Eyes) {
     var merge: ((List<Tip>) -> List<Tip>)? = null
 
     private var prev: ByteArray? = null
+    private var prevAt = 0.0
     private var mask: BooleanArray? = null
     private var still = 0
     private var dirty = true
     private var empty = 0
     private var bad = 0
+    /** How well the wires usually fit, from 0 to 1. */
+    private var fit = 0.0
     private var lastLook = -1e9
     private var id = 1
     private var now = 0.0
     private var turnAt = 0.0
     private var blank = 0
+    /** When the picture last changed clearly, even if only because it wobbled, and when it last changed at all. */
+    private var shook = -1e9
+    private var stir = -1e9
+    private var stirred = false
     /** The last stretch of movement that was more than a dart landing or dropping. */
     private var hand = 0
     /** The board without the darts of this turn. Only what differs from it can be a dart. */
@@ -106,6 +119,10 @@ class Tracker(private val eyes: Eyes) {
     /** The board as it was before the last movement, and the newest view with the movement it came after. */
     private var before: ByteArray? = null
     private var last: Pair<ByteArray, Int>? = null
+    /** Darts from this number on landed after [before]. */
+    private var mark = 1
+    /** A dart was called, and the board with it has not been looked at in peace yet. */
+    private var fresh = false
     private var move = Motion(0, -1e9, -1e9, 0.0, armed = false, spent = true)
     /** Where the 20 was last seen, so a knocked phone finds the same rotation again. */
     private var up: Up? = null
@@ -118,7 +135,11 @@ class Tracker(private val eyes: Eyes) {
         mask = null
         dirty = true
         bad = 0
+        fit = 0.0
     }
+
+    /** The camera zoomed: everything in the picture moved by [m], and the board with it. */
+    fun shift(m: M3) { val was = fit; lock(mul(m, h ?: return)); fit = was }
 
     /** Start over from nothing, including which way up the board is. */
     fun forget() { h = null; up = null; reset() }
@@ -143,19 +164,41 @@ class Tracker(private val eyes: Eyes) {
         }
     }
 
-    private fun motion(f: Frame): Double {
+    /**
+     * How much of the board changed since the last picture. The first number counts every change. A dart that hits makes the board and
+     * often the phone wobble for seconds, and along every edge that looks like a change. So the second number leaves out what the spots
+     * right next to it can explain: moving by less than one cell only mixes neighbours.
+     */
+    private fun motion(f: Frame): Pair<Double, Double> {
         val t = eyes.thumb(TW, TH); val p = prev
-        prev = t
-        if (p == null) return 1.0
+        // pictures can come quickly, but always compare with one that is a moment old, or slow movement would go unnoticed
+        if (p == null || now - prevAt >= 100) { prev = t; prevAt = now }
+        if (p == null) return 1.0 to 1.0
         area(f)
         // take out changes in overall brightness, which cheap cameras make all the time
-        var n = 0; var mean = 0.0; val k = mask
-        for (i in t.indices) if (k == null || k[i]) { mean += (t[i].toInt() and 255) - (p[i].toInt() and 255); n++ }
-        mean /= max(1, n)
-        var c = 0
-        for (i in t.indices) if ((k == null || k[i]) && abs((t[i].toInt() and 255) - (p[i].toInt() and 255) - mean) > 9) c++
-        return c.toDouble() / max(1, n)
+        val k = mask; val bins = IntArray(511); var n = 0
+        for (i in t.indices) if (k == null || k[i]) { bins[(t[i].toInt() and 255) - (p[i].toInt() and 255) + 255]++; n++ }
+        var mid = -255; var s = bins[0]
+        while (2 * s < n) { mid++; s += bins[mid + 255] }
+        /** How far a value is from everything around the same place in the other picture. */
+        fun beyond(v: Int, q: ByteArray, i: Int): Double {
+            val x = i % TW; val y = i / TW; var lo = 255; var hi = 0
+            for (b in max(0, y - 1)..min(TH - 1, y + 1)) for (a in max(0, x - 1)..min(TW - 1, x + 1)) { val u = q[b * TW + a].toInt() and 255; if (u < lo) lo = u; if (u > hi) hi = u }
+            return max(lo - v, v - hi) - .3 * (hi - lo)
+        }
+        var any = 0; var real = 0
+        for (i in t.indices) {
+            if (k != null && !k[i]) continue
+            val a = t[i].toInt() and 255; val b = p[i].toInt() and 255
+            if (abs(a - b - mid) <= 9) continue
+            any++
+            if (beyond(a - mid, p, i) > 9 || beyond(b + mid, t, i) > 9) real++
+        }
+        return any.toDouble() / max(1, n) to real.toDouble() / max(1, n)
     }
+
+    /** True while something is going on, so the next picture should come quickly. The rest of the time a few pictures a second do, which saves the battery. */
+    val soon get() = h != null && (now - move.to < 3000 || darts.any { !it.told })
 
     private val brief get() = move.to - move.from <= BRIEF && move.peak <= SMALL
 
@@ -170,8 +213,10 @@ class Tracker(private val eyes: Eyes) {
             lock(q.h)
             events += Event.BoardFound
         }
-        val m = motion(f)
-        if (m > .004) {
+        val (any, m) = motion(f); val jolt = any > MOVE && now - shook > 500
+        if (any > MOVE) shook = now
+        if (any > STIR) { if (now - stir > 500) dirty = true; stirred = true; stir = now }
+        if (m > MOVE || jolt) {
             still = 0
             dirty = true
             blank = 0
@@ -184,25 +229,31 @@ class Tracker(private val eyes: Eyes) {
         fun done(looked: Boolean, tips: List<Tip> = emptyList()) = Step(if (room <= 0) Status.FULL else Status.WATCHING, events, looked, tips)
         val unsure = darts.any { !it.told || (it.n < 3 && it.missed == 0) } || empty > 0 || blank == 1 || bad > 0 ||
             (now - lastLook > 450 && darts.any { it.missed > 0 && !it.fell && !it.under })
+        val shaky = stirred && now - lastLook > if (now - move.to < 5000) SHAKY else SHAKY_LATER
         // look when something changed, while unsure, and now and then in case a change was too small to notice
-        if (still < 2 || !(dirty || unsure || now - lastLook > 2500)) return done(false)
+        if ((if (brief) now - move.to < 90 else still < 2 || now - move.to < 250) || !(dirty || unsure || shaky || now - lastLook > 2500)) return done(false)
         lastLook = now
-        dirty = false
+        dirty = false; stirred = false
         val q = eyes.look(h!!, FAINT)
-        if (q.agree < .25) {
-            // the board is covered or the phone was knocked
+        val gone = q.agree < .25
+        if (gone || q.agree < .75 * fit) {
+            // The board is covered, or the phone was knocked. Rings look alike, so wires that fit much worse than before can be the wrong ones.
             if (++bad >= 4) {
                 bad = 0
                 val again = eyes.locate(up ?: level)
-                if (again != null) { lock(again.h); dirty = true } else { h = null; events += Event.Lost }
+                dirty = true
+                if (again != null && (gone || again.agree > q.agree + .1)) lock(again.h)
+                else if (gone) { h = null; events += Event.Lost }
+                else fit = q.agree // it is where we thought, only harder to see now
             }
             return done(true)
         }
         bad = 0
+        fit = max(fit, q.agree)
         up = up?.copy(turned = q.turned)
         if (q.moved > .6) { h = q.h; mask = null }
         view = q.view
-        q.view?.let { v -> last?.let { if (it.second != move.id) before = it.first }; last = v to move.id }
+        q.view?.let { v -> last?.let { if (it.second != move.id) { before = it.first; mark = id } }; last = v to move.id }
         val own = sift(q.tips); val tips = merge?.invoke(own) ?: own
         take(tips, events)
         return done(true, tips)
@@ -214,18 +265,26 @@ class Tracker(private val eyes: Eyes) {
         if (b == null) {
             // just started, or the camera moved: only clear darts count until the board has been seen empty
             val t = if (darts.isNotEmpty()) tips else tips.filter { it.conf >= .5 && !it.hidden }
-            if (t.isEmpty() && darts.isEmpty()) base = v
+            if (t.isEmpty() && darts.isEmpty()) { base = v; settle() }
             return t
         }
         val c = Change(v, b)
         val t = if (c.usual > 15) tips // the light changed too much to tell
-        else tips.filter { q -> darts.any { hypot(it.x - q.x, it.y - q.y) < 9 } || c.at(q.x, q.y) >= if (q.hidden || q.conf < .6) max(12.0, 2.6 * c.usual) else max(8.0, 2 * c.usual) }
+        else tips.filter { q -> darts.any { hypot(it.x - q.x, it.y - q.y) < 9 } || max(c.at(q.x, q.y), c.body(q)) >= if (q.hidden || q.conf < .45) max(12.0, 2.6 * c.usual) else max(8.0, 2 * c.usual) }
         if (t.isEmpty() && darts.isEmpty() && !c.any()) base = v // keep up with slow changes of the light
         return t
     }
 
+    /** Everything on the board is known. Only what changes from here on can be a dart, even if it lands without a visible movement. */
+    private fun settle() {
+        val v = view ?: return
+        before = v; mark = id; fresh = false
+        move = Motion(move.id + 1, move.to, move.to, 0.0, move.armed, move.spent)
+        last = v to move.id
+    }
+
     /** The board is as good as empty. */
-    private fun clear(events: MutableList<Event>) { darts = emptyList(); empty = 0; turnAt = now; move.spent = true; base = view; events += Event.Cleared }
+    private fun clear(events: MutableList<Event>) { darts = emptyList(); empty = 0; turnAt = now; move.spent = true; base = view; settle(); events += Event.Cleared }
 
     /** Match what we see now with what we already know. */
     private fun take(tips: List<Tip>, events: MutableList<Event>) {
@@ -273,7 +332,7 @@ class Tracker(private val eyes: Eyes) {
             return
         }
         empty = 0
-        if (tips.isEmpty() && here.isEmpty() && room > 0 && move.armed && !move.spent && move.peak >= .1 && move.to - move.from >= VISIT && ++blank >= 2) {
+        if (tips.isEmpty() && here.isEmpty() && room > 0 && move.armed && !move.spent && move.peak >= SMALL && move.to - move.from >= VISIT && ++blank >= 2) {
             move.spent = true
             blank = 0
             base = view
@@ -292,8 +351,10 @@ class Tracker(private val eyes: Eyes) {
             if (d.n < need) continue
             d.told = true
             room--
+            fresh = true
             events += Event.Landed(d.id, d.dart, d.conf)
         }
+        if (fresh && darts.all { it.told && it.missed == 0 && (it.n >= 3 || it.fell) }) settle()
     }
 
     /**
@@ -308,12 +369,18 @@ class Tracker(private val eyes: Eyes) {
         if (hand && (c.share() > COVER || darts.any { it.told && !it.fell && it.missed > 0 && !it.under })) return emptyList()
         val lim = max(12.0, 2.5 * c.usual)
         class Guess(val t: Tip) { val inside = hypot(t.x, t.y) < R.D1 + 3; val k = c.at(t.x, t.y) / lim; val s = t.conf * (if (inside) 1.0 else .5) * min(1.0, k / 1.5) }
-        var n = darts.count { it.born == move.id }
-        return fresh.map(::Guess).sortedByDescending { it.s }.filter { g ->
+        val all = fresh.map(::Guess).sortedByDescending { it.s }; val best = all.firstOrNull()
+        // a faint one that has not been called yet makes way for a clearly better one
+        if (best != null && best.k >= 1) darts = darts.filter { it.told || it.id < mark || it.conf >= .5 || best.s < 1.5 * it.conf }
+        var n = darts.count { it.id >= mark }
+        val sure = all.filter { g ->
             // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
             val need = if (g.k < 1) (if (g.inside) .8 else 2.0) else if (n > 0) .5 else if (!g.inside) .3 else if (g.k < 1.5) .2 else 0.0
             (g.t.conf >= max(need, if (hand) SURE else 0.0)).also { if (it) n++ }
-        }.map { it.t }
+        }
+        // no tip where something changed, but maybe one that hardly shows, with a new barrel behind it
+        val faint = if (n > 0 || hand) null else all.filter { it.inside && it.t.conf >= .2 && c.body(it.t) >= 1.5 * lim }.maxByOrNull { it.t.conf }
+        return (sure + listOfNotNull(faint)).map { it.t }
     }
 
     /** Is a dart we can't see behind a newer one? */

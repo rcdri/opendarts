@@ -24,7 +24,7 @@ data class Tip(val x: Double, val y: Double, val conf: Double, val ax: Double = 
 /** [agree] is the share of wires that were where they should be, [moved] how far the board slipped, in mm, [view] a small picture of it, and [turned] says the 20 is on a light sector. */
 class Look(val tips: List<Tip>, val h: M3, val agree: Double, val moved: Double, val view: ByteArray? = null, val turned: Boolean = false)
 /** [read] says whether the printed numbers had a say, or only the way the board hangs. */
-class Found(val h: M3, val margin: Double, val read: Boolean)
+class Found(val h: M3, val margin: Double, val read: Boolean, val agree: Double = 0.0)
 /** Direction of the 20 in the picture. [sure] when a person confirmed it, [turned] when it is on a light sector. */
 data class Up(val x: Double, val y: Double, val sure: Boolean = false, val turned: Boolean = false)
 val UP = Up(0.0, -1.0)
@@ -212,7 +212,7 @@ class Detector(board: ByteArray, tip: ByteArray, number: ByteArray) : Eyes {
             if (q.second > .45) break
             h = findBoard(h) ?: break
         }
-        return if (best.second < .2) null else orient(best.first, up ?: UP)
+        return if (best.second < .2) null else orient(best.first, up ?: UP).let { Found(it.h, it.margin, it.read, best.second) }
     }
 }
 

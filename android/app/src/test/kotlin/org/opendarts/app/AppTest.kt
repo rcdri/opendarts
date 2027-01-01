@@ -3,6 +3,13 @@ package org.opendarts.app
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
@@ -16,9 +23,14 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.runner.RunWith
+import org.opendarts.app.ui.Theme
+import org.opendarts.app.ui.Zoom
+import org.opendarts.app.ui.fit
 import org.opendarts.engine.Dart
+import org.opendarts.engine.R
 import org.opendarts.engine.aimPoint
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -98,5 +110,25 @@ class AppTest {
         println("demo: " + model.live.match!!.ev.joinToString(" ") { it.d?.label ?: "|" } + " after ${System.currentTimeMillis() - t0} ms, error '${model.scorer.error}'")
         assertTrue(g.round >= 2, "round ${g.round}")
         assertTrue(model.live.match!!.ev.none { it.d?.label == "Miss" })
+    }
+
+    @Test fun zoomsInSmallSteps() {
+        var z by mutableStateOf(Triple(1f, 10f, 1f)); val seen = mutableListOf<Float>()
+        ui.activity.setContent { Theme { Column(Modifier.padding(16.dp)) { Zoom(z) { seen += it; z = z.copy(third = it) } } } }
+        repeat(50) { ui.onNodeWithContentDescription("Closer").performClick() }
+        assertTrue(seen.zipWithNext().all { (a, b) -> b / a in 1.02f..1.04f }, "$seen")
+        shot("zoom")
+        ui.onNodeWithContentDescription("Zoom").performTouchInput { down(Offset(width - 1f, height / 2f)); up() }
+        assertEquals(10f, z.third)
+        repeat(3) { ui.onNodeWithContentDescription("Closer").performClick() }
+        assertEquals(10f, z.third)
+        ui.onNodeWithContentDescription("Zoom").performTouchInput { down(Offset(1f, height / 2f)); up() }
+        assertEquals(1f, z.third)
+    }
+    @Test fun knowsHowFarToZoom() {
+        fun board(x: Double, y: Double, r: Double) = doubleArrayOf(r / R.BOARD, 0.0, x, 0.0, -r / R.BOARD, y, 0.0, 0.0, 1.0)
+        assertEquals(1.92, fit(board(640.0, 360.0, 180.0), 1280, 720), .01) // half as high as the picture
+        assertEquals(.96, fit(board(640.0, 360.0, 360.0), 1280, 720), .01)
+        assertTrue(fit(board(640.0, 300.0, 180.0), 1280, 720) < 1.5) // not in the middle, so there is less room above it
     }
 }

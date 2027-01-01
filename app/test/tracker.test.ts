@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import { label } from '../src/engine/board';
+import { hit, label } from '../src/engine/board';
 import { type Look, type Tip, type Up, choose } from '../src/vision/detect';
 import { Change, VIEW } from '../src/vision/change';
 import { combine, fuse } from '../src/vision/fuse';
@@ -11,10 +11,12 @@ import { type Event, Tracker, wireGap } from '../src/vision/tracker';
 const I: M3 = [1, 0, 240, 0, -1, 240, 0, 0, 1];
 const tip = (x: number, y: number, conf = 0.95, extra: Partial<Tip> = {}): Tip => ({ x, y, conf, ax: 0, ay: 0, ...extra });
 
+/** Light and dark stripes, seen by a camera that moved sideways by a part of one spot. */
+const stripes = (x: number, off: number) => { const at = (i: number) => ((i >> 2) % 2 ? 200 : 40); return (1 - off) * at(x) + off * at(x + 1); };
 /** A small picture of a board with something dark at every dart. */
-const paint = (t: Tip[], light = 1) => {
+const paint = (t: Tip[], light = 1, off = -1) => {
   const v = new Uint8Array(3 * VIEW * VIEW), K = 480 / 416 / 5;
-  for (let y = 0; y < VIEW; y++) for (let x = 0; x < VIEW; x++) for (let c = 0; c < 3; c++) v[3 * (y * VIEW + x) + c] = light * (t.some((q) => Math.hypot(x + 0.5 - 48 - q.x * K, y + 0.5 - 48 + q.y * K) < 2) ? 40 : 110 + ((x * 7 + y * 13) % 20));
+  for (let y = 0; y < VIEW; y++) for (let x = 0; x < VIEW; x++) for (let c = 0; c < 3; c++) v[3 * (y * VIEW + x) + c] = light * (t.some((q) => Math.hypot(x + 0.5 - 48 - q.x * K, y + 0.5 - 48 + q.y * K) < 2) ? 40 : off < 0 ? 110 + ((x * 7 + y * 13) % 20) : c ? stripes(x, off) : 110);
   return v;
 };
 
@@ -30,11 +32,16 @@ class Fake {
   /** What is really on the board, when a test wants the tracker to see a picture of it. */
   real: Tip[] | null = null;
   light = 1;
+  /** How far the board and the phone wobble, in spots of the picture. */
+  sway = 0;
+  /** How well the wires fit when the board gets looked for again. */
+  fit = 0.9;
+  private off() { return this.sway ? (this.sway * ((this.seed = (this.seed * 7919 + 13) % 101))) / 101 : -1; }
   setFrame() {}
-  thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length * this.cover; i++) a[(i * 5) % a.length] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
-  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0, view: this.real ? paint(this.real, this.light) : undefined }; }
+  thumb(w: number, h: number) { const o = this.off(), a = o < 0 ? new Uint8Array(w * h).fill(90) : new Uint8Array(w * h).map((_, i) => stripes(i % w, o)); if (this.noise) for (let i = 0; i < a.length * this.cover; i++) a[(i * 5) % a.length] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
+  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0, view: this.real ? paint(this.real, this.light, this.off()) : undefined }; }
   ups: (Up | undefined)[] = [];
-  locate(up?: Up) { this.ups.push(up); return { H: I, margin: 9 }; }
+  locate(up?: Up) { this.ups.push(up); return { H: I, margin: 9, agree: this.fit }; }
 }
 /** With RECORD=1, everything the tracker saw and said here is saved as a test for the Kotlin version, which has to do the same. */
 const tape: object[][] = [], round = (_: string, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString('base64') : v);
@@ -123,6 +130,23 @@ describe('tracker', () => {
     cam.tips = [tip(0, 102)]; wave(); run();
     expect(tr.H).not.toBeNull();
     expect(names(log)).toContain('T20');
+  });
+  it('looks for the board again when the wires suddenly fit much worse', () => {
+    const { cam, log, run, wave } = rig();
+    wave(); cam.agree = 0.55; cam.tips = [tip(-60, 20)]; run(6); // lined up with the wrong rings, so this is not where the dart is
+    expect(names(log)).toEqual([]);
+    cam.agree = 0.9; cam.tips = [tip(0, 102)]; run();
+    expect(cam.ups.length).toBe(2);
+    expect(names(log)).toEqual(['T20']);
+  });
+  it('carries on when the board is only harder to see than before', () => {
+    const { cam, log, run, flick } = rig();
+    cam.agree = cam.fit = 0.6; flick(); cam.tips = [tip(0, 102)]; run(12);
+    expect(cam.ups.length).toBe(2);
+    expect(names(log)).toEqual(['T20']);
+    flick(); cam.tips.push(tip(-60, 20)); run();
+    expect(cam.ups.length).toBe(2);
+    expect(names(log)).toEqual(['T20', '14']);
   });
   it('keeps a rotation the player confirmed when it has to look again', () => {
     const { cam, tr, run } = rig();
@@ -269,6 +293,24 @@ describe('things that only look like darts', () => {
     expect(r.log).toEqual([]); // nothing landed yet
     r.cam.tips = [ghost]; r.run(4);
     r.flick(); r.cam.real = [A, { ...stray, x: -14 }]; r.cam.tips = [ghost, faint, { ...stray, x: -14, conf: 0.18 }]; r.run(12);
+    expect(names(r.log)).toEqual(['T20']);
+  });
+  it('scores at once while the board still wobbles from the hit, and nothing that is not there', () => {
+    const r = rig();
+    r.cam.sway = 0.35; r.cam.real = []; r.tr.forget(); r.run(); r.log.length = 0;
+    const faint = tip(20, 95, 0.17); // looks a little like a dart, next to the first one
+    for (const q of [A, B, tip(50, -60, 0.3)]) { r.flick(); r.cam.real.push(q); r.cam.tips = [...r.cam.real, faint]; r.run(6); expect(r.log.length).toBe(r.cam.real.length); }
+    r.run(40);
+    expect(names(r.log)).toEqual([label(hit(A.x, A.y)), label(hit(B.x, B.y)), label(hit(50, -60))]);
+    r.hand(); r.cam.real = []; r.cam.tips = []; r.run(6);
+    expect(names(r.log).at(-1)).toBe('cleared');
+  });
+  it('drops a faint sighting when the real dart shows up a moment later', () => {
+    const r = rig(), faint = tip(-15, 5, 0.27);
+    r.cam.real = []; r.tr.forget(); r.run(); r.log.length = 0;
+    r.flick(); r.cam.real = [A, faint]; r.cam.tips = [faint]; r.run(1);
+    while (!r.tr.darts.length) r.run(1);
+    r.cam.tips = [faint, { ...A, conf: 0.48 }]; r.run(12);
     expect(names(r.log)).toEqual(['T20']);
   });
   it('does not score the hand that takes the darts out', () => {

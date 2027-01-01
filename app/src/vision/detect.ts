@@ -11,7 +11,7 @@ export interface Tip { x: number; y: number; conf: number; ax: number; ay: numbe
 /** `agree` is the share of wires that were where they should be, `moved` how far the board slipped, in mm, `view` a small picture of it, and `turned` says the 20 is on a light sector. */
 export interface Look { tips: Tip[]; H: M3; agree: number; moved: number; view?: Uint8Array; turned?: boolean }
 /** `read` says whether the printed numbers had a say, or only the way the board hangs. */
-export interface Found { H: M3; margin: number; read: boolean }
+export interface Found { H: M3; margin: number; read: boolean; agree: number }
 /** Direction of the 20 in the picture. `sure` when a person confirmed it, `turned` when it is on a light sector. */
 export interface Up { x: number; y: number; sure: boolean; turned?: boolean }
 export const UP: Up = { x: 0, y: -1, sure: false };
@@ -143,7 +143,7 @@ export class Detector {
    * the other clues take over. Some people turn the number ring to wear the board evenly, which can leave the 20 on a light
    * sector, so numbers that are clearly readable beat the colours too.
    */
-  orient(H: M3, up: Up = UP): Found {
+  orient(H: M3, up: Up = UP): Omit<Found, 'agree'> {
     const lp: Float32Array[] = [];
     for (let k = 0; k < 20; k++) {
       const [t] = this.number.run(32, 32, (p) => this.warp(mul(H, numberPatch(k)), p, 32, 2));
@@ -189,7 +189,7 @@ export class Detector {
       if (q.agree > 0.45) break;
       H = this.findBoard(H);
     }
-    return best.agree < 0.2 ? null : this.orient(best.H, up);
+    return best.agree < 0.2 ? null : { ...this.orient(best.H, up), agree: best.agree };
   }
 }
 
@@ -202,7 +202,7 @@ function ringTurned(f: Float32Array, ideal: Float32Array): boolean {
 }
 
 /** Picks one of the twenty rotations from the votes of the printed numbers, the colours and the direction the 20 should be in. */
-export function choose(H: M3, votes: number[], up: Up = UP): Found {
+export function choose(H: M3, votes: number[], up: Up = UP): Omit<Found, 'agree'> {
   const v = votes.map((q, r) => {
     const K = mul(H, rot((-18 * r * Math.PI) / 180)), c = at(K, 0, 0), t = at(K, 0, 100), dx = t[0] - c[0], dy = t[1] - c[1];
     const a = (Math.acos(Math.max(-1, Math.min(1, (dx * up.x + dy * up.y) / Math.hypot(dx, dy)))) * 180) / Math.PI;

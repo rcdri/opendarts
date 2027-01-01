@@ -12,6 +12,10 @@ A photo goes in, a score comes out, in six steps. From step 2 on everything happ
 
 During a game the camera knows more than one photo can tell, and `tracker.ts` uses it. A new dart can only be where the picture just changed, so a faint sighting there counts, and a worn patch or a sticker that looks like a dart does not. One look per throw is enough, which keeps slow phones quick.
 
+A dart that hits makes the board, and often the phone, wobble for seconds. That must not be mistaken for a person moving, or the score comes late, and not for new darts either. So movement only counts when it is more than neighbouring spots mixing (`motion` in `tracker.ts`), and when two pictures get compared, every edge is allowed to be off by as much as all the edges are (`change.ts`).
+
+When the wires suddenly fit much worse than they did before, the phone was moved or zoomed, and the app looks for the board again. Waiting for a complete mismatch is not enough, because rings look alike: after a zoom of 10 %, half of the search lines still find some wire.
+
 With two phones, each one sees a dart as a line across the board, and the tip is where the two lines cross (`app/src/vision/fuse.ts`).
 
 The networks have about 400,000 weights together and take 0.6 megabytes.

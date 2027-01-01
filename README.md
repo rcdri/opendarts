@@ -38,6 +38,8 @@ The rules for live play were tuned on the same phone turns they are measured on,
 
 Stand it anywhere it can see the whole board. Straight in front is most accurate, but well off to one side is fine and keeps it out of the way of bouncing darts. The app finds the board by itself. Check that the yellow 20 sits on the 20, and throw.
 
+If the board is small in the picture, zoom in until it nearly fills it. "Zoom to fit" does that for you. Zooming further does not help, because the numbers have to stay in view.
+
 If it ever gets a dart wrong, tap that dart and then tap where it really landed.
 
 What it does by itself:
