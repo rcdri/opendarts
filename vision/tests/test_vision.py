@@ -45,7 +45,7 @@ def test_dart_ids_line_up_with_labels(tex):
         assert (ids[y - 9:y + 10, x - 9:x + 10] == i + 1).any()
 
 
-@pytest.mark.parametrize("net,shape", [(nets.BoardNet, (3, 64, 64)), (nets.TipNet, (3, 64, 64)), (nets.NumberNet, (3, 32, 32))])
+@pytest.mark.parametrize("net,shape", [(nets.BoardNet, (3, 64, 64)), (nets.TipNet, (5, 64, 64)), (nets.NumberNet, (3, 32, 32))])
 def test_export(net, shape, tmp_path):
     m = net().eval()
     export.save(m, shape, str(tmp_path / "m.odn"))
@@ -82,3 +82,15 @@ def test_models_are_small():
 
 
 torch.set_num_threads(1)
+
+
+def test_alignment_reference_matches_the_picture(tex):
+    """With perfect alignment the template sits exactly on the board: dark sectors dark, rings coloured."""
+    import cv2
+    im, lab = sim.render(91, tex, darts=0, hand_prob=0, max_tilt=20, junk=0)
+    flat = cv2.warpPerspective(im, board.rect_matrix() @ np.linalg.inv(lab["H"]), (480, 480)).astype(float)
+    t = board.template()
+    light, colour = flat.mean(2), flat.max(2) - flat.min(2)
+    assert light[(t[0] > .99) & (t[1] < .01)].mean() < .6 * light[(t[0] < .01) & (t[1] < .01)].mean()
+    assert colour[t[1] > .99].mean() > 1.5 * colour[t[1] < .01].mean()
+    assert np.allclose(t[:, :, 1:], t[:, :, :0:-1], atol=.02)  # mirroring changes nothing

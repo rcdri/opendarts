@@ -1,5 +1,5 @@
 /** Geometry used by the vision pipeline. Mirrors vision/opendarts_vision/pipeline.py. */
-import { SECTORS } from '../engine/board';
+import { R, SECTORS } from '../engine/board';
 
 export type M3 = [number, number, number, number, number, number, number, number, number];
 export type P2 = [number, number];
@@ -26,6 +26,18 @@ export const at = (m: M3, x: number, y: number): P2 => {
   return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w];
 };
 export const RECT_INV = inv(RECT);
+/** Where the board should be in the flattened view: dark against light sectors, then the coloured rings. Planar, -1 to 1. Mirrors board.template() in Python. */
+export function template(x0 = 0, y0 = 0, w = CROP, h = CROP): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(2 * w * h), soft = (d: number) => Math.max(0, Math.min(1, d / 1.2 + 0.5));
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const X = (x + x0) / K - EXTENT, Y = EXTENT - (y + y0) / K, r = Math.hypot(X, Y), i = y * w + x;
+      const a = Math.max(-1, Math.min(1, (Math.cos(10 * Math.atan2(X, Y)) * r) / 12)) * soft(R.d1 - r) * soft(r - R.outer);
+      const ring = Math.min(1, soft(R.bull - r) + soft((R.t1 - R.t0) / 2 - Math.abs(r - (R.t0 + R.t1) / 2)) + soft((R.d1 - R.d0) / 2 - Math.abs(r - (R.d0 + R.d1) / 2)));
+      out[i] = a; out[w * h + i] = 2 * ring - 1;
+    }
+  return out;
+}
 /** Turn board coordinates clockwise by a radians. */
 export const rot = (a: number): M3 => [Math.cos(a), Math.sin(a), 0, -Math.sin(a), Math.cos(a), 0, 0, 0, 1];
 

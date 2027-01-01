@@ -1,5 +1,5 @@
 /** Photo to darts: find the board, flatten it, find the tips. Mirrors vision/opendarts_vision/pipeline.py. */
-import { CROP, type M3, type P2, RECT, RECT_INV, at, discHomography, fitEllipse, fitHomography, inv, mul, numberPatch, rot, sectorAt, unit } from './geom';
+import { CROP, type M3, type P2, RECT, RECT_INV, at, discHomography, fitEllipse, fitHomography, inv, mul, numberPatch, rot, sectorAt, template, unit } from './geom';
 import { type Flavour, type Kernels, Net, type Tensor, loadKernels } from './nn';
 
 export interface Models { board: ArrayBuffer; tip: ArrayBuffer; number: ArrayBuffer }
@@ -18,6 +18,7 @@ export class Detector {
   private f: Frame = { data: new Uint8Array(0), w: 0, h: 0 };
   private m: number;
   private th = 0;
+  private ideal = { key: '', t: new Float32Array(0) };
   thresh = 0.35;
 
   private constructor(private k: Kernels, readonly flavour: Flavour, private board: Net, private tip: Net, private number: Net) {
@@ -101,7 +102,9 @@ export class Detector {
   look(H: M3, roi?: { x: number; y: number; w: number; h: number }): Look {
     const r = roi ?? { x: 0, y: 0, w: CROP, h: CROP };
     const toPhoto = mul(H, RECT_INV), m = mul(toPhoto, [1, 0, r.x, 0, 1, r.y, 0, 0, 1]);
-    const [t, f, body] = this.tip.run(r.h, r.w, (p) => this.warp(m, p, r.w, 1, r.h));
+    const key = `${r.x},${r.y},${r.w},${r.h}`;
+    if (this.ideal.key !== key) this.ideal = { key, t: template(r.x, r.y, r.w, r.h) };
+    const [t, f, body] = this.tip.run(r.h, r.w, (p) => { this.warp(m, p, r.w, 1, r.h); new Float32Array(this.k.memory.buffer, p + 12 * r.w * r.h, 2 * r.w * r.h).set(this.ideal.t); });
     // alignment
     const a: P2[] = [], b: P2[] = [], w: number[] = [], fn = f.w * f.h;
     let shift = 0, blur = 0, cnt = 0;

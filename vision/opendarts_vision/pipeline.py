@@ -3,12 +3,13 @@ import cv2
 import numpy as np
 import torch
 
-from .board import CROP, SECTORS, apply_h, rect_matrix, score
+from .board import CROP, SECTORS, apply_h, rect_matrix, score, template
 from .data import letterbox, number_patch
 from .nets import tips_fine
 
 R = rect_matrix()
 R_INV = np.linalg.inv(R)
+TEMPLATE = torch.from_numpy(template())[None]
 LOW = .08     # weakest score map peak worth asking the bodies about
 HIDDEN = 6.0  # weight of votes needed to believe in a tip that is out of sight
 
@@ -218,7 +219,7 @@ class Pipeline:
     def look(self, im, H):
         """One pass over the flattened view: tips in flattened pixels, and the alignment correction G."""
         x = cv2.warpPerspective(im, R @ np.linalg.inv(H), (CROP, CROP), flags=cv2.INTER_LINEAR)
-        t, f, body = self.tip(self._t(x))
+        t, f, body = self.tip(torch.cat([self._t(x), TEMPLATE], 1))
         t, f = tips_fine(t)[0].numpy(), f[0].numpy()
         g = f.shape[1]
         c = (np.stack(np.meshgrid(np.arange(g), np.arange(g)), -1).reshape(-1, 2) + .5) * 16

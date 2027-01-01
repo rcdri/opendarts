@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from .board import CROP, SECTORS, apply_h, rect_matrix
+from .board import CROP, SECTORS, apply_h, rect_matrix, template
 
 cv2.setNumThreads(0)
 R480 = rect_matrix()
@@ -135,6 +135,9 @@ def body_targets(ids, C, px, n):
     return m, v, w
 
 
+TEMPLATE = np.round(template() * 255).astype(np.uint8)
+
+
 class TipData(Dataset):
     def __init__(self, items, n, size=320, train=True, weights=None, seed=0):
         self.items, self.n, self.size, self.train, self.seed = items, n, size, train, seed
@@ -173,7 +176,8 @@ class TipData(Dataset):
             bm, bv, bw = body_targets(ids, C, px, n)
         else:
             bm, bv, bw = np.zeros((n // 4, n // 4), np.float32), np.zeros((2, n // 4, n // 4), np.float32), np.zeros((n // 4, n // 4), np.float32)
-        return torch.from_numpy(crop[..., ::-1].transpose(2, 0, 1).copy()), heat[None], keep[None], off, om[None], flow, fm[None], bm[None], bv, bw[None], np.float32(ids is not None)
+        x = np.concatenate([crop[..., ::-1].transpose(2, 0, 1), TEMPLATE[:, oy:oy + n, ox:ox + n]])
+        return torch.from_numpy(x), heat[None], keep[None], off, om[None], flow, fm[None], bm[None], bv, bw[None], np.float32(ids is not None)
 
 
 def letterbox(shape, n=256):

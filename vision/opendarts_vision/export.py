@@ -94,14 +94,13 @@ def load(cls, path):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--board")
-    p.add_argument("--tip")
-    p.add_argument("--number")
+    p.add_argument("--models", required=True, help="folder with board, tip and number inside")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    for name, cls, ck, shape in (("board", BoardNet, a.board, (3, 256, 256)), ("tip", TipNet, a.tip, (3, 480, 480)), ("number", NumberNet, a.number, (3, 32, 32))):
-        if ck:
+    for name, cls, shape in (("board", BoardNet, (3, 256, 256)), ("tip", TipNet, (5, 480, 480)), ("number", NumberNet, (3, 32, 32))):
+        ck = f"{a.models}/{name}/last.pt"
+        if os.path.exists(ck):
             print(name, save(load(cls, ck), shape, f"{a.out}/{name}.odn"), "bytes")
 
 

@@ -38,7 +38,7 @@ def up(x):
 
 
 class TipNet(nn.Module):
-    """Flattened board (3 x H x W, 0..1) -> tips at stride 2 [score, dx, dy] and alignment at stride 16 [dx, dy, log b].
+    """Flattened board (RGB plus the two template pictures, 5 x H x W, 0..1) -> tips at stride 2 [score, dx, dy] and alignment at stride 16 [dx, dy, log b].
 
     The tip head packs four sub-cells into channels at stride 4 (4 scores, 4 dx, 4 dy), so darts a few mm apart stay separate.
     A third output at stride 4 marks dart bodies, and every body cell points at its own tip: [score, dx, dy] in units of 32 px."""
@@ -47,7 +47,7 @@ class TipNet(nn.Module):
         super().__init__()
         a, b, c, d, e = w
         self.w = w
-        self.stem = ConvBN(3, a, 3, 2)
+        self.stem = ConvBN(5, a, 3, 2)
         self.s4 = nn.Sequential(ConvBN(a, b, 3, 2), Sep(b), Sep(b))
         self.s8 = nn.Sequential(MB(b, c, 2, 3), MB(c, c), MB(c, c))
         self.s16 = nn.Sequential(MB(c, d, 2, 3), MB(d, d), MB(d, d), MB(d, d))

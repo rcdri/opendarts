@@ -718,6 +718,7 @@ struct DsConfig {
   int32_t size_cap;   // 0: no cap on image size
   float group;        // > 0: darts land in one tight group with at most this spread in mm
   int32_t show;      // draw only the first N darts, -1 for all. The rest of the scene stays the same
+  int32_t throws;    // > 0: same room, board and camera, but this set of throws
 };
 
 struct DsLabels {
@@ -734,7 +735,7 @@ static bool buildScene(Rng& g, Scene& s, const DsConfig* cfg, const uint8_t* tex
   junk = cfg->junk >= 0 ? cfg->junk : (g.p(0.55f) ? g.u(0, 0.2f) : g.u(0.2f, 1.f));
   static const float cdf[8] = {0.10f, 0.28f, 0.50f, 0.88f, 0.93f, 0.97f, 0.99f, 1.f};
   int n = cfg->darts; if (n < 0) { float q = g.u(); n = 0; while (n < 7 && q > cdf[n]) n++; }
-  throwDarts(g, s, n, junk, cfg->group);
+  if (cfg->throws > 0) { Rng t(uint64_t(cfg->throws) * 7919 + 17); throwDarts(t, s, n, junk, cfg->group); } else throwDarts(g, s, n, junk, cfg->group);
   bool hand = g.p(cfg->hand_prob); if (hand) intruder(g, s);
   placeCamera(g, s, cfg->min_tilt, cfg->max_tilt);
   if (cfg->size_cap > 0) { float k = float(cfg->size_cap) / std::max(s.W, s.H); if (k < 1) { s.W = int(s.W * k); s.H = int(s.H * k); s.fx *= k; s.cx *= k; s.cy *= k; } }

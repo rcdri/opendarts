@@ -51,3 +51,24 @@ def wire_crossings():
     a = np.radians(9 + 18 * np.arange(20))
     d = np.stack([np.sin(a), np.cos(a)], 1)
     return np.concatenate([[[0, 0]]] + [d * r for r in (R_DOUBLE_OUT, R_DOUBLE_IN, R_TREBLE_OUT, R_TREBLE_IN)])
+
+
+def label(x, y):
+    s, m = score(x, y)
+    return "Miss" if not m else ("Bull" if m == 2 else "25") if s == 25 else " DT"[m - 1].strip() + str(s)
+
+
+def template(n=CROP):
+    """Where the board should be in the flattened view, as two pictures (0..1): dark against light sectors, and the coloured rings.
+
+    The network compares the real picture with this to measure how far off the alignment is. Turning the board by 36 degrees or
+    mirroring it does not change it."""
+    y, x = np.mgrid[:n, :n].astype(np.float64)
+    q = np.linalg.inv(rect_matrix())
+    X, Y = x * q[0, 0] + q[0, 2], y * q[1, 1] + q[1, 2]
+    r, th = np.hypot(X, Y), np.arctan2(X, Y)
+    soft = lambda d: np.clip(d / 1.2 + .5, 0, 1)
+    inside = soft(R_DOUBLE_OUT - r) * soft(r - R_OUTER_BULL)
+    a = np.clip(np.cos(10 * th) * r / 12, -1, 1) * inside
+    ring = np.clip(soft(R_BULL - r) + sum(soft((hi - lo) / 2 - np.abs(r - (hi + lo) / 2)) for lo, hi in ((R_TREBLE_IN, R_TREBLE_OUT), (R_DOUBLE_IN, R_DOUBLE_OUT))), 0, 1)
+    return np.stack([(a + 1) / 2, ring]).astype(np.float32)

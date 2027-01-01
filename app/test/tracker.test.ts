@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { label } from '../src/engine/board';
 import type { Look, Tip } from '../src/vision/detect';
 import { combine, fuse } from '../src/vision/fuse';
-import { type M3, at, discHomography, fitEllipse, fitHomography, fromFour, inv, mul, rot, unit } from '../src/vision/geom';
+import { type M3, at, discHomography, fitEllipse, fitHomography, fromFour, inv, mul, rot, template, unit } from '../src/vision/geom';
 import { type Event, Tracker, wireGap } from '../src/vision/tracker';
 
 const I: M3 = [1, 0, 240, 0, -1, 240, 0, 0, 1];
@@ -118,6 +118,15 @@ describe('geometry', () => {
     const b = a.map((p, i) => (i % 17 ? at(G, ...p) : ([p[0] + 60, p[1] - 40] as [number, number])));
     const { H: F } = fitHomography(a, b, a.map(() => 1));
     expect(at(F, 100, 300)[0]).toBeCloseTo(at(G, 100, 300)[0], 0);
+  });
+  it('draws the same reference board as Python', () => {
+    const t = template(), v = (c: number, x: number, y: number) => t[c * 480 * 480 + y * 480 + x];
+    expect(v(0, 240, 150)).toBeCloseTo(1, 1);           // sector 20 is dark
+    expect(v(0, 240 + 28, 240 - 86)).toBeCloseTo(-1, 1); // sector 1 is light
+    expect(v(1, 240, Math.round(240 - 102 * (480 / 416)))).toBe(1);
+    expect(v(1, 240, 150)).toBe(-1);
+    const p = template(64, 32, 96, 128);
+    expect(p[10 * 96 + 7]).toBeCloseTo(v(0, 71, 42), 6);
   });
   it('solves four points exactly', () => {
     const s: [number, number][] = [[0, 170], [170, 0], [0, -170], [-170, 0]], F = fromFour(s, s.map((p) => at(H, ...p)));
