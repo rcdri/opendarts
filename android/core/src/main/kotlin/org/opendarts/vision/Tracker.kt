@@ -56,6 +56,8 @@ private const val GONE = 1500
 private const val GONE_HAND = 6000
 /** ... and when a hand took at least two of them and left something behind. */
 private const val GONE_MOST = 3000
+/** From here on a sighting is trusted without knowing where the picture changed. */
+private const val SURE = .35
 
 /** How close a spot is to the nearest scoring wire, in mm. */
 fun wireGap(x: Double, y: Double): Double {
@@ -97,6 +99,9 @@ class Tracker(private val eyes: Eyes) {
     /** The board without the darts of this turn. Only what differs from it can be a dart. */
     private var base: ByteArray? = null
     private var view: ByteArray? = null
+    /** The board as it was before the last movement, and the newest view with the movement it came after. */
+    private var before: ByteArray? = null
+    private var last: Pair<ByteArray, Int>? = null
     private var move = Motion(0, -1e9, -1e9, 0.0, armed = false, spent = true)
     /** Where the 20 was last seen, so a knocked phone finds the same rotation again. */
     private var up: Up? = null
@@ -104,8 +109,8 @@ class Tracker(private val eyes: Eyes) {
     fun lock(h: M3, sure: Boolean = false) {
         this.h = h
         val c = at(h, 0.0, 0.0); val t = at(h, 0.0, 100.0); val n = hypot(t.x - c.x, t.y - c.y)
-        up = Up((t.x - c.x) / n, (t.y - c.y) / n, sure || up?.sure == true)
-        base = null
+        up = Up((t.x - c.x) / n, (t.y - c.y) / n, sure || up?.sure == true, up?.turned == true)
+        base = null; before = null; last = null
         mask = null
         dirty = true
         bad = 0
@@ -179,7 +184,7 @@ class Tracker(private val eyes: Eyes) {
         if (still < 2 || !(dirty || unsure || now - lastLook > 2500)) return done(false)
         lastLook = now
         dirty = false
-        val q = eyes.look(h!!)
+        val q = eyes.look(h!!, FAINT)
         if (q.agree < .25) {
             // the board is covered or the phone was knocked
             if (++bad >= 4) {
@@ -190,8 +195,10 @@ class Tracker(private val eyes: Eyes) {
             return done(true)
         }
         bad = 0
+        up = up?.copy(turned = q.turned)
         if (q.moved > .6) { h = q.h; mask = null }
         view = q.view
+        q.view?.let { v -> last?.let { if (it.second != move.id) before = it.first }; last = v to move.id }
         val own = sift(q.tips); val tips = merge?.invoke(own) ?: own
         take(tips, events)
         return done(true, tips)
@@ -268,7 +275,7 @@ class Tracker(private val eyes: Eyes) {
             base = view
             events += Event.Visit
         }
-        if (room > 0) tips.forEachIndexed { i, t -> if (i !in tt && darts.count { !it.told } < room) darts = darts + Seen(id++, t, move.id) }
+        if (room > 0) for (t in likely(tips.filterIndexed { i, _ -> i !in tt })) if (darts.count { !it.told } < room) darts = darts + Seen(id++, t, move.id)
         for (d in here) if (d.missed > 0) hide(d)
         // Someone took most of the darts out. What is left has been forgotten, or was never a dart.
         val gone = here.filter { it.missed >= 3 && !it.under && it.seen < hand }
@@ -277,12 +284,29 @@ class Tracker(private val eyes: Eyes) {
         // announce the ones we are sure about: clear sightings straight away, close calls after a few more looks
         for (d in darts) {
             if (d.told || d.missed > 0 || room <= 0) continue
-            val need = if (d.hidden) 4 else (if (d.conf > .7) 1 else 2) + if (wireGap(d.x, d.y) < 2.5) 2 else 0
+            val need = if (d.hidden) 4 else (if (d.conf > .7) 1 else if (d.conf > SURE) 2 else 3) + if (wireGap(d.x, d.y) < 2.5) 2 else 0
             if (d.n < need) continue
             d.told = true
             room--
             events += Event.Landed(d.id, d.dart, d.conf)
         }
+    }
+
+    /**
+     * Which new sightings are darts? One dart lands at a time, and it can only be where the picture has just changed. So the
+     * best sighting there is believed even when it is faint, and anything else has to be clear.
+     */
+    private fun likely(fresh: List<Tip>): List<Tip> {
+        val v = view; val b = before
+        if (v == null || b == null) return fresh.filter { it.hidden || it.conf >= SURE }
+        val c = Change(v, b); val lim = max(12.0, 2.5 * c.usual)
+        class Guess(val t: Tip) { val inside = hypot(t.x, t.y) < R.D1 + 3; val k = c.at(t.x, t.y) / lim; val s = t.conf * (if (inside) 1.0 else .5) * min(1.0, k / 1.5) }
+        var n = darts.count { it.born == move.id }
+        return fresh.map(::Guess).sortedByDescending { it.s }.filter { g ->
+            // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
+            val need = if (g.k < 1) (if (g.inside) .8 else 2.0) else if (n > 0) .5 else if (!g.inside) .3 else if (g.k < 1.5) .2 else 0.0
+            (g.t.conf >= need).also { if (it) n++ }
+        }.map { it.t }
     }
 
     /** Is a dart we can't see behind a newer one? */

@@ -65,7 +65,7 @@ def test_votes_find_a_hidden_tip():
     d[1:] = 0
     for k in range(4, 18):  # a shaft running away from (200, 200)
         x, y = 50 + k, 50 - k
-        for o in range(-1, 3):
+        for o in range(-2, 4):
             d[:, y, x + o] = [5, (200 - (x + o + .5) * 4) / 32, (200 - (y + .5) * 4) / 32]
     tips, conf = p.decode(t, d)
     assert len(tips) == 1 and np.hypot(*(tips[0] - 200)) < 1
@@ -121,7 +121,7 @@ class Reader(torch.nn.Module):
         o = torch.zeros(20, 21)
         o[:, 20] = 6  # "nothing there"
         for k in self.readable:
-            n = board.SECTORS[(k + 2 * self.turn) % 20]
+            n = board.SECTORS[(k + self.turn) % 20]
             o[k, 20], o[k, self.lies.get(n, n) - 1] = 0, 9
         return o
 
@@ -129,17 +129,19 @@ class Reader(torch.nn.Module):
 @pytest.mark.parametrize("turn,readable,tilt,want", [
     (0, [], 0, 0),            # no numbers at all: the board hangs upright
     (0, [], 12, 0),           # no numbers, phone not quite level
-    (5, [], 0, 0),            # nothing readable, so the reader's view cannot matter
-    (5, range(20), 0, 5),     # clear numbers beat "upright": the phone is upside down
-    (1, [2, 7, 11, 16], 0, 1),  # four readable numbers are enough for a crooked board
-    (1, [2], 0, 0),           # one lone reading is not
+    (10, [], 0, 0),           # nothing readable, so the reader's view cannot matter
+    (10, range(20), 0, 10),   # clear numbers beat "upright": the phone is upside down
+    (2, [2, 7, 11, 16], 0, 2),  # four readable numbers are enough for a crooked board
+    (2, [2], 0, 0),           # one lone reading is not
+    (1, range(20), 0, 1),     # the number ring was turned, so the 20 is on a light sector
+    (0, [], 18, 0),           # a crooked phone is no reason to believe that
 ])
 def test_orientation_with_missing_numbers(turn, readable, tilt, want):
     p = pipeline.Pipeline(nets.BoardNet(), nets.TipNet(), Reader(turn, readable))
     H = np.array([[1., 0, 240], [0, -1, 240], [0, 0, 1]]) @ pipeline.rot(np.radians(tilt))
     K, _, read = p.orient(np.zeros((480, 480, 3), np.uint8), H)
     a = np.linalg.inv(H) @ K
-    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 36) % 10 == want
+    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 18) % 20 == want
     assert read == (len(readable) > 2)
 
 
@@ -152,7 +154,7 @@ def test_a_confirmed_rotation_is_remembered():
     assert np.allclose(d / 100, (np.sin(np.radians(72)), -np.cos(np.radians(72))), atol=.01), side
 
 
-@pytest.mark.parametrize("turn", range(10))
+@pytest.mark.parametrize("turn", range(20))
 @pytest.mark.parametrize("lies", [
     {14: 1},                                                          # the 4 fell off the 14, so there are two 1s
     {n: 1 for n in range(10, 20)} | {20: 2},                          # every second digit fell off
@@ -163,5 +165,14 @@ def test_numbers_that_lost_a_digit(turn, lies):
     H = np.array([[1., 0, 240], [0, -1, 240], [0, 0, 1]])
     K, margin, read = p.orient(np.zeros((480, 480, 3), np.uint8), H)
     a = np.linalg.inv(H) @ K
-    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 36) % 10 == turn
-    assert read and margin > 8
+    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 18) % 20 == turn
+    assert read and margin > (4 if turn % 2 else 8)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_turned_number_ring_is_noticed(tex, seed):
+    im, lab = sim.render(seed + 300, tex, hand_prob=0, max_tilt=50, darts=3)
+    for k in range(4):  # one number further each time, so the 20 is on a light sector every other time
+        x = pipeline.Pipeline.flatten(im[..., ::-1].copy(), lab["H"] @ pipeline.rot(np.radians(18 * k)))
+        assert pipeline.ring_turned(x) == bool(k % 2)
+        assert pipeline.ring_turned(np.clip(x * .5 + [90, 40, 0], 0, 255).astype(np.uint8)) == bool(k % 2)  # dim and tinted light

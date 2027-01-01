@@ -40,7 +40,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     } else if (m.t === 'photo') {
       const t0 = performance.now();
       det.setFrame({ data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h });
-      const q = det.locate(), l = q && det.look(q.H);
+      const q = det.locate(), l = q && det.study(q.H, det.flavour === 'scalar' ? 2 : 8);
       post({ t: 'photo', H: l?.H ?? null, tips: l?.tips ?? [], sure: !!q && q.read, ms: performance.now() - t0 });
     } else if (m.t === 'lock') { if (m.H) { tr.lock(m.H, m.sure); tr.read = true; } else tr.forget(); }
     else if (m.t === 'room') { tr.room = m.n; if (m.fresh) tr.reset(m.keep); }

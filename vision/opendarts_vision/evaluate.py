@@ -22,7 +22,7 @@ from .board import apply_h, score
 _P = None
 
 
-def load(d, thresh=.35, pack=True):
+def load(d, thresh=.3, pack=True, ways=8):
     import torch
 
     from .nets import BoardNet, NumberNet, TipNet, packed, read_net
@@ -38,13 +38,13 @@ def load(d, thresh=.35, pack=True):
         elif n == "board":
             net = BoardNet()
         m.append(net)
-    return Pipeline(m[0], m[1], m[2], thresh)
+    return Pipeline(m[0], m[1], m[2], thresh, ways)
 
 
-def _init(d, thresh, given, blind):
+def _init(d, thresh, given, blind, ways=8):
     global _P, _G
     cv2.setNumThreads(1)
-    _P, _G = load(d, thresh), given
+    _P, _G = load(d, thresh, ways=ways), given
     if blind:
         _P.number = None
 
@@ -111,20 +111,21 @@ def main():
     p.add_argument("--max", type=int, default=100000, help="photos per source")
     p.add_argument("--given-board", action="store_true", help="use the labelled board position, to test dart finding alone")
     p.add_argument("--no-numbers", action="store_true", help="pretend no number on the board can be read")
-    p.add_argument("--thresh", type=float, default=.35)
+    p.add_argument("--thresh", type=float, default=.3)
+    p.add_argument("--ways", type=int, default=8, help="how many ways to look at each photo")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--out")
     a = p.parse_args()
     items = [d for d in real.deepdarts(a.deepdarts, a.labels) if d["split"] == a.split] if a.deepdarts else []
     ds = real.dartscribe(a.dartscribe, a.cache) if a.dartscribe else []
-    items += [d for d in ds if not a.part or (zlib.crc32(os.path.basename(d["file"]).encode()) % 2 == 0) == (a.part == "choose")]
+    items += [d for d in ds if not a.part or (zlib.crc32(os.path.dirname(d["file"]).split(os.sep)[-1].encode()) % 2 == 0) == (a.part == "choose")]
     for s in a.synth:
         items += [dict(d, src=s.rstrip("/").split("/")[-1]) for d in real.synthetic(s)[-400:]]
     by = {}
     for d in items:
         by.setdefault(d["src"], []).append(d)
     items = [d for v in by.values() for d in (v if len(v) <= a.max else [v[i] for i in np.linspace(0, len(v) - 1, a.max).astype(int)])]
-    with Pool(a.workers, _init, (a.models, a.thresh, a.given_board, a.no_numbers)) as pool:
+    with Pool(a.workers, _init, (a.models, a.thresh, a.given_board, a.no_numbers, a.ways)) as pool:
         rs = list(pool.imap(one, items, chunksize=8))
     for s in by:
         table([r for r in rs if r["src"] == s], s)

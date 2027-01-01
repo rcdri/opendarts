@@ -12,7 +12,7 @@ R = rect_matrix()
 R_INV = np.linalg.inv(R)
 TEMPLATE = torch.from_numpy(template())[None]
 LOW = .08     # weakest score map peak worth asking the bodies about
-HIDDEN = 18.0 # weight of votes needed to believe in a tip that is out of sight
+HIDDEN = 24.0  # weight of votes needed to believe in a tip that is out of sight
 REACH = 196.0  # ... and only on the scoring part of the board (170 mm, in flattened pixels), because anywhere else it scores nothing
 
 
@@ -71,6 +71,33 @@ _TH = np.radians(np.arange(0, 360, 1.5))
 _RS = np.array([44, 56, 68, 80, 118, 128, 138, 148, 102, 165.0])
 
 
+# Equivalent ways to look at a board: turned by two numbers at a time, every other one in a mirror.
+WAYS = [rot(np.radians(36 * k)) @ np.diag([-1.0 if m else 1.0, 1, 1]) for k, m in ((0, 0), (0, 1), (1, 0), (-1, 1), (4, 0), (5, 1), (-3, 0), (3, 1))]
+
+
+def vote(looks, near=7):
+    """Puts together what several looks at the same picture saw. Sure is what all of them see."""
+    out = []
+    for c, i, p in sorted(((c, i, tuple(p)) for i, (mm, conf) in enumerate(looks) for p, c in zip(mm, conf)), key=lambda q: -q[0]):
+        g = [(np.hypot(g["p"][0] - p[0], g["p"][1] - p[1]), j) for j, g in enumerate(out) if i not in g["by"]]
+        d, j = min(g, default=(99, 0))
+        if d >= near:
+            out.append(dict(p=np.array(p), w=c, by={i}))
+            continue
+        g = out[j]
+        g["w"] += c
+        g["by"].add(i)
+        g["p"] += (np.array(p) - g["p"]) * c / g["w"]
+    out.sort(key=lambda g: -g["w"])
+    return np.array([g["p"] for g in out]).reshape(-1, 2), np.array([g["w"] for g in out]) / len(looks)
+
+
+def ring_turned(flat):
+    """Is the 20 on a light sector? That happens when the number ring was turned by an odd number of sectors."""
+    f, (side, ring) = flat[1::3, 1::3].astype(np.float32), TEMPLATE[0].numpy()[:, 1::3, 1::3] * 2 - 1
+    return bool((side * np.where(ring < 0, f.mean(2), f[..., 1] - f[..., 2])).sum() > 0)
+
+
 def colour_phase(im, H):
     """Rotation (mod 36 degrees) from the dark/light and red/green pattern."""
     g = np.stack([np.outer(_RS, np.sin(_TH)), np.outer(_RS, np.cos(_TH))], -1).reshape(-1, 2)
@@ -108,8 +135,8 @@ LOOK = np.array([[256 / 520, 0, 128], [0, -256 / 520, 128], [0, 0, 1.0]])
 
 
 class Pipeline:
-    def __init__(self, board, tip, number=None, thresh=0.35):
-        self.board, self.tip, self.number, self.thresh = board.eval(), tip.eval(), number and number.eval(), thresh
+    def __init__(self, board, tip, number=None, thresh=0.3, ways=8):
+        self.board, self.tip, self.number, self.thresh, self.ways = board.eval(), tip.eval(), number and number.eval(), thresh, ways
 
     @staticmethod
     def _t(x):
@@ -153,7 +180,7 @@ class Pipeline:
         H = H @ rot(np.radians(36 * k))
         return H / H[2, 2]
 
-    def decode(self, t, d):
+    def decode(self, t, d, thresh=LOW):
         """Tips from the score map, backed up by the votes of the dart bodies."""
         s = 1 / (1 + np.exp(-t[0]))
         pk = (s >= cv2.dilate(s, np.ones((3, 3)))) & (s > LOW)
@@ -167,7 +194,7 @@ class Pipeline:
         # support: how much body points at this tip
         sup = np.array([(w * (np.hypot(*(v - q).T) < 7 + .12 * far)).sum() for q in tips]) if len(tips) else np.zeros(0)
         conf = conf * (.5 + .5 * np.minimum(1, sup / 3))
-        keep = conf > self.thresh
+        keep = conf > thresh
         tips, conf = tips[keep], conf[keep]
         order = np.argsort(-conf)
         ok = []
@@ -237,40 +264,55 @@ class Pipeline:
         return best
 
     @torch.no_grad()
-    def look(self, im, H):
-        """Tips in board mm, how sure, and the board position with any small slip corrected."""
+    def look(self, im, H, way=0):
+        """Tips in board mm, how sure, and the board position with any small slip corrected. A board looks the same in a mirror and
+        turned by two numbers, so `way` picks one of the WAYS to look at it. What is seen every way is a dart."""
         x = self.flatten(im, H)
+        turn = WAYS[way]
+        if ring_turned(x):  # the networks know boards with a dark 20, so look one number further and turn the answer back
+            turn = rot(np.radians(18)) @ turn
+        if not np.array_equal(turn, np.eye(3)):
+            x = self.flatten(im, H @ turn)
         G, q = align(x, (4, 3))
         if q["agree"] < .25:  # too much is covered to measure a slip, so trust what we had
             G = np.eye(3)
         t, body = self.tip(torch.cat([self._t(x), TEMPLATE], 1))
         tips, conf = self.decode(tips_fine(t)[0].numpy(), body[0].numpy())
-        mm = apply_h(np.linalg.inv(G) @ R_INV, tips) if len(tips) else np.zeros((0, 2))
-        K = H @ G
+        mm = apply_h(turn @ np.linalg.inv(G) @ R_INV, tips) if len(tips) else np.zeros((0, 2))
+        K = H @ turn @ G @ turn.T
         return mm, conf, K / K[2, 2], q
+
+    def study(self, im, H):
+        """Looks at one picture in several ways and lets them vote."""
+        looks = [self.look(im, H, w) for w in range(self.ways)]
+        mm, conf = vote([(mm, conf) for mm, conf, _, _ in looks])
+        keep = conf > self.thresh
+        return mm[keep], conf[keep], *looks[0][2:]
 
     @torch.no_grad()
     def orient(self, im, H, up=(0, -1), sure=False):
-        """Where is the 20? The colours leave ten options. Two clues decide: the printed numbers, as far as they can be read, and
-        how boards hang, with the 20 at the top. Missing or ruined numbers simply add nothing, so the second clue takes over.
+        """Where is the 20? There are twenty options, and the colours leave ten: a 20 is dark. Two more clues decide: the printed
+        numbers, as far as they can be read, and how boards hang, with the 20 at the top. Missing or ruined numbers simply add
+        nothing, so the other clues take over. Some people turn the number ring to wear the board evenly, which can leave the 20
+        on a light sector, so numbers that are clearly readable beat the colours too.
         `up` is where the 20 was last time, and `sure` means a person confirmed it. Returns H, how clear the choice was, and
         whether the numbers had a say."""
-        votes = np.zeros(10)
+        votes = np.zeros(20)
         if self.number is not None:
             p = np.stack([cv2.warpPerspective(im, np.linalg.inv(H @ number_patch(k)), (32, 32), flags=cv2.INTER_LINEAR) for k in range(20)])
             lp = torch.log_softmax(self.number(self._t(p)), 1).numpy()
             lp = np.maximum(lp, -4)  # a single confident misread must not win the vote
-            votes = np.array([sum(lp[k, SECTORS[(k + 2 * r) % 20] - 1] for k in range(20)) for r in range(10)])
-        prior = np.zeros(10)
-        for r in range(10):
-            c, t = apply_h(H @ rot(np.radians(-36 * r)), [[0, 0], [0, 100]])
+            votes = np.array([sum(lp[k, SECTORS[(k + r) % 20] - 1] for k in range(20)) for r in range(20)])
+        prior = np.zeros(20)
+        for r in range(20):
+            c, t = apply_h(H @ rot(np.radians(-18 * r)), [[0, 0], [0, 100]])
             d = (t - c) / np.hypot(*(t - c))
             ang = np.degrees(np.arccos(np.clip(d @ np.asarray(up, float), -1, 1)))
-            prior[r] = -min(40 if sure else 12, .5 * (ang / (6 if sure else 10)) ** 2)
+            prior[r] = -min(40 if sure else 12, .5 * (ang / (6 if sure else 10)) ** 2) - (r % 2) * (30 if sure else 14)
         v = votes + prior
         r = int(v.argmax())
         s = np.sort(v)
-        K = H @ rot(np.radians(-36 * r))
+        K = H @ rot(np.radians(-18 * r))
         return K / K[2, 2], float(s[-1] - s[-2]), bool(votes[r] - np.median(votes) > 8)
 
     def __call__(self, im, H=None, orient=True):
@@ -281,5 +323,5 @@ class Pipeline:
             H = q[0]
             if orient:
                 H, _, _ = self.orient(im, H)
-        mm, conf, H, q = self.look(im, H)
+        mm, conf, H, q = self.study(im, H)
         return dict(H=H, mm=mm, conf=conf, scores=[score(*m) for m in mm], q=q)

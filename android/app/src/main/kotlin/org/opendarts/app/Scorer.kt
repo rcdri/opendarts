@@ -322,7 +322,7 @@ class Scorer(private val app: Application, private val live: Live, private val r
         val r = try {
             val b = photo(uri); val t0 = now(); val p = Pixels(b.width, b.height)
             p.take(b); detector.setFrame(p.frame); p.free()
-            val q = detector.locate(); val l = q?.let { detector.look(it.h) }
+            val q = detector.locate(); val l = q?.let { detector.study(it.h) }
             Shot(b.asImageBitmap(), l?.h, l?.tips.orEmpty().map { it.dart }, q?.read == true, now() - t0)
         } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
         main.post { done(r) }

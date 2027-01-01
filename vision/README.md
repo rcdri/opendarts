@@ -1,16 +1,20 @@
 # How opendarts sees darts
 
-A photo goes in, a score comes out, in five steps. From step 2 on everything happens in board millimetres, so the camera angle stops mattering.
+A photo goes in, a score comes out, in six steps. From step 2 on everything happens in board millimetres, so the camera angle stops mattering.
 
 1. **Find the board.** `BoardNet` looks at a 256 x 256 copy of the picture and marks the scoring area and the bull. The outline of a circle plus the image of its centre pin down the camera position, except for how the board is turned. The black and white pattern narrows that to ten options. If the next step cannot settle, the picture is flattened with this rough answer and searched again, which makes views beyond 70 degrees work far more often.
 2. **Line it up exactly.** No network here, just geometry (`align.py`). Every wire's place on a real board is known, so about 800 short search lines look for the spokes and ring edges near where they should be, and one camera position is fitted to all of them. Wires hidden by darts, glare or damage are voted down. This runs again on every look, so a knocked phone corrects itself.
-3. **Work out which way up it is.** Two clues are weighed against each other: the printed numbers, as far as `NumberNet` can read them, and the fact that boards hang with the 20 at the top. Worn, painted over or missing numbers add nothing, and the second clue takes over. Once a person has confirmed the rotation, it is remembered.
+3. **Work out which way up it is.** Three clues are weighed against each other: the printed numbers, as far as `NumberNet` can read them, the fact that boards hang with the 20 at the top, and the fact that the 20 is black. Worn, painted over or missing numbers add nothing, and the other clues take over. Clear numbers win, even when someone turned the number ring so that the 20 sits on a white wedge. Once a person has confirmed the rotation, it is remembered.
 4. **Flatten it.** The board is redrawn as if seen from straight ahead, 480 x 480 pixels.
 5. **Find the darts.** `TipNet` marks where points enter the board, to a fraction of a pixel. It also marks every dart body, and each piece of body points at its own tip. Bodies confirm tips, and when a tip is hidden behind another dart, the part of its body that can be seen still says where it is.
 
+6. **Look again.** A dartboard looks the same in a mirror and turned by two numbers, so the same photo can be looked at in eight ways. The eight answers vote, which finds more darts and throws out most false ones.
+
+During a game the camera knows more than one photo can tell, and `tracker.ts` uses it. A new dart can only be where the picture just changed, so a faint sighting there counts, and a worn patch or a sticker that looks like a dart does not. One look per throw is enough, which keeps slow phones quick.
+
 With two phones, each one sees a dart as a line across the board, and the tip is where the two lines cross (`app/src/vision/fuse.ts`).
 
-The networks have about 400,000 weights together and take under half a megabyte.
+The networks have about 400,000 weights together and take 0.6 megabytes.
 
 ## Why a renderer
 
@@ -39,5 +43,7 @@ python -m opendarts_vision.evaluate --models runs/a --synth data/steep --synth d
 python -m opendarts_vision.export --models runs/a --out ../app/public/models
 python -m opendarts_vision.fixtures --models runs/a --out ../app/test/fixtures
 ```
+
+The networks that ship with the app are in `weights`. They were trained for longer, and fine-tuned on real photos (see [NOTICE](../NOTICE.md)).
 
 Times are for a laptop-class processor with four cores. No graphics card is needed. The trainer uses an NVIDIA card by itself when there is one, and `cloud.py` runs the slow steps on rented machines at [Modal](https://modal.com).

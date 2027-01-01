@@ -45,7 +45,7 @@ class TrackerTest {
             val tr = Tracker(object : Eyes {
                 override fun setFrame(f: Frame) {}
                 override fun thumb(w: Int, h: Int): ByteArray = Base64.getDecoder().decode(now.text("thumb"))
-                override fun look(h: M3): Look = now["look"]!!.jsonObject.let { q -> Look(q["tips"]!!.jsonArray.map { it.jsonObject }.map { Tip(it.num("x"), it.num("y"), it.num("conf"), it.num("ax"), it.num("ay"), it.yes("hidden")) }, q["H"].m3(), q.num("agree"), q.num("moved"), q["view"]?.jsonPrimitive?.content?.let { Base64.getDecoder().decode(it) }) }
+                override fun look(h: M3, thresh: Double, way: Int): Look = now["look"]!!.jsonObject.let { q -> Look(q["tips"]!!.jsonArray.map { it.jsonObject }.map { Tip(it.num("x"), it.num("y"), it.num("conf"), it.num("ax"), it.num("ay"), it.yes("hidden")) }, q["H"].m3(), q.num("agree"), q.num("moved"), q["view"]?.jsonPrimitive?.content?.let { Base64.getDecoder().decode(it) }) }
                 override fun locate(up: Up?): Found? = (now["locate"]!!.jsonArray[tries++] as? JsonObject)?.let { Found(it["H"].m3(), it.num("margin"), it.yes("read")) }
             })
             ops.jsonArray.forEachIndexed { i, o ->
@@ -127,6 +127,12 @@ class DetectorTest {
         return Frame(b, im.width, im.height, stride)
     }
 
+    @Test fun scoresByTheNumbersWhenTheRingWasTurned() {
+        eyes.setFrame(frame(File(dir, "scene0.jpg"))); val h = eyes.locate()!!.h; val p = eyes.study(h); val q = eyes.study(mul(h, rot(Math.PI / 10)))
+        assertEquals(listOf(false, true, true), listOf(p.turned, q.turned, p.tips.isNotEmpty())); assertEquals(p.tips.size, q.tips.size)
+        for (a in p.tips) { val t = at(rot(-Math.PI / 10), a.x, a.y); assertTrue(q.tips.minOf { hypot(it.x - t.x, it.y - t.y) } < 1) }
+    }
+
     @Test fun agreesWithPython() {
         val wrong = mutableListOf<String>()
         for (c in cases) {
@@ -134,7 +140,7 @@ class DetectorTest {
             if ((q != null) != c["found"]!!.jsonPrimitive.boolean) { wrong += "$f: found ${q != null}"; continue }
             if (q == null) continue
             val off = listOf(P2(0.0, 160.0), P2(160.0, 0.0), P2(-110.0, -110.0)).maxOf { p -> at(c["got"].m3(), p.x, p.y).let { at(inv(q.h), it.x, it.y) }.let { hypot(it.x - p.x, it.y - p.y) } }
-            val tips = eyes.look(q.h).tips; val want = c["mm"]!!.jsonArray.map { it.jsonArray.map { v -> v.jsonPrimitive.double } }
+            val tips = eyes.study(q.h).tips; val want = c["mm"]!!.jsonArray.map { it.jsonArray.map { v -> v.jsonPrimitive.double } }
             val far = want.maxOfOrNull { (x, y) -> tips.minOfOrNull { hypot(it.x - x, it.y - y) } ?: 99.0 } ?: 0.0
             println("$f board off by %.3f mm, %d darts (Python %d), furthest %.3f mm, locate %d ms, look %d ms".format(off, tips.size, want.size, far, (t1 - t0) / 1000000, (System.nanoTime() - t1) / 1000000))
             if (off > 1 || tips.size != want.size || far > .8) wrong += "$f: board $off mm, ${tips.size} darts for ${want.size}, furthest $far mm"

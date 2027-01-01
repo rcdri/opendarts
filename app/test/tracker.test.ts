@@ -252,6 +252,14 @@ describe('things that only look like darts', () => {
     expect(n.slice(0, 3).sort()).toEqual(['1', '11', 'T20']);
     expect(n.slice(3)).toEqual(['cleared', '2']);
   });
+  it('believes a faint dart where the picture changed, but only the best one', () => {
+    const r = worn(), faint = { ...A, conf: 0.2 }, stray = tip(40, 102, 0.3);
+    r.cam.tips = [ghost, faint]; r.run(20);
+    expect(r.log).toEqual([]); // nothing landed yet
+    r.cam.tips = [ghost]; r.run(4);
+    r.flick(); r.cam.real = [A, { ...stray, x: -14 }]; r.cam.tips = [ghost, faint, { ...stray, x: -14, conf: 0.18 }]; r.run(12);
+    expect(names(r.log)).toEqual(['T20']);
+  });
   it('measures change where it happens', () => {
     const c = new Change(paint([A]), paint([]));
     expect(c.at(A.x, A.y)).toBeGreaterThan(30);
@@ -298,9 +306,15 @@ describe('geometry', () => {
 });
 
 describe('which way up', () => {
-  const none = Array(10).fill(0), votes = (r: number, n: number) => none.map((_, i) => (i === r ? 4 * n : 0)), turned = (H: M3) => Math.round((Math.atan2(H[1], H[0]) * -180) / Math.PI / 36 + 20) % 10;
-  it('takes the top as 20 when the numbers are gone', () => { const q = choose(mul(I, rot(0.2)), none); expect(turned(q.H)).toBe(0); expect(q.read).toBe(false); });
-  it('believes clear numbers over the way it hangs', () => { const q = choose(I, votes(5, 15)); expect(turned(q.H)).toBe(5); expect(q.read).toBe(true); });
-  it('does not turn the board for one lone reading', () => expect(turned(choose(I, votes(1, 1)).H)).toBe(0));
-  it('needs only a few good ones for a crooked board', () => expect(turned(choose(I, votes(1, 4)).H)).toBe(1));
+  const none = Array(20).fill(0), votes = (r: number, n: number) => none.map((_, i) => (i === r ? 4 * n : 0)), turned = (H: M3) => Math.round((Math.atan2(H[1], H[0]) * -180) / Math.PI / 18 + 40) % 20;
+  it('takes the top as 20 when the numbers are gone', () => { const q = choose(mul(I, rot(0.2)), none); expect(turned(mul(q.H, rot(-0.2)))).toBe(0); expect(q.read).toBe(false); });
+  it('believes clear numbers over the way it hangs', () => { const q = choose(I, votes(10, 15)); expect(turned(q.H)).toBe(10); expect(q.read).toBe(true); });
+  it('does not turn the board for one lone reading', () => expect(turned(choose(I, votes(2, 1)).H)).toBe(0));
+  it('needs only a few good ones for a crooked board', () => expect(turned(choose(I, votes(2, 4)).H)).toBe(2));
+  it('believes a turned number ring only when it can read it', () => {
+    expect(turned(choose(I, votes(1, 12)).H)).toBe(1);
+    expect(turned(mul(choose(mul(I, rot(0.3)), none).H, rot(-0.3)))).toBe(0);
+    expect(turned(mul(choose(mul(I, rot(-0.3)), none, { x: 0, y: -1, sure: true }).H, rot(0.3)))).toBe(0);
+    expect(turned(choose(I, none, { x: -Math.sin(Math.PI / 10), y: -Math.cos(Math.PI / 10), sure: true, turned: true }).H)).toBe(1);
+  });
 });

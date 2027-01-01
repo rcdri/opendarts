@@ -8,12 +8,12 @@ export interface Models { board: ArrayBuffer; tip: ArrayBuffer; number: ArrayBuf
 export interface Frame { data: Uint8Array | Uint8ClampedArray; w: number; h: number }
 /** Board mm. `ax`, `ay` point along the board from the tip towards the flight (0, 0 when unknown). `hidden` tips were inferred from the dart's body. */
 export interface Tip { x: number; y: number; conf: number; ax: number; ay: number; hidden?: boolean }
-/** `agree` is the share of wires that were where they should be, `moved` how far the board slipped, in mm, and `view` a small picture of it. */
-export interface Look { tips: Tip[]; H: M3; agree: number; moved: number; view?: Uint8Array }
+/** `agree` is the share of wires that were where they should be, `moved` how far the board slipped, in mm, `view` a small picture of it, and `turned` says the 20 is on a light sector. */
+export interface Look { tips: Tip[]; H: M3; agree: number; moved: number; view?: Uint8Array; turned?: boolean }
 /** `read` says whether the printed numbers had a say, or only the way the board hangs. */
 export interface Found { H: M3; margin: number; read: boolean }
-/** Direction of the 20 in the picture. `sure` when a person confirmed it. */
-export interface Up { x: number; y: number; sure: boolean }
+/** Direction of the 20 in the picture. `sure` when a person confirmed it, `turned` when it is on a light sector. */
+export interface Up { x: number; y: number; sure: boolean; turned?: boolean }
 export const UP: Up = { x: 0, y: -1, sure: false };
 
 const sig = (x: number) => 1 / (1 + Math.exp(-x));
@@ -27,7 +27,6 @@ export class Detector {
   private th = 0;
   private flat = 0;
   private ideal: Float32Array<ArrayBuffer> | null = null;
-  thresh = 0.35;
 
   private constructor(private k: Kernels, readonly flavour: Flavour, private board: Net, private tip: Net, private number: Net) {
     this.m = k.alloc(64);
@@ -110,30 +109,39 @@ export class Detector {
     return unit(upright(H));
   }
 
-  /** One look at the board: tips in board mm, and its position with any small slip corrected. */
-  look(H: M3): Look {
+  /**
+   * One look at the board: tips in board mm, and its position with any small slip corrected. A board looks the same in a mirror and
+   * turned by two numbers, so `way` picks one of the WAYS to look at it. What is seen every way is a dart.
+   */
+  look(H: M3, thresh = LOW, way = 0): Look {
     const n = CROP;
     this.ideal ??= template();
-    let q: Alignment | null = null, small: Uint8Array;
+    let q: Alignment | null = null, small: Uint8Array, T = WAYS[way % WAYS.length], turned = false;
     const [t, body] = this.tip.run(n, n, (p) => {
       this.warp(mul(H, RECT_INV), p, n, 1);
       const flat = new Float32Array(this.k.memory.buffer, p, 3 * n * n);
       small = view(flat);
+      // the networks know boards with a dark 20, so look one number further and turn the answer back
+      turned = ringTurned(flat, this.ideal!);
+      if (turned) T = mul(rot(Math.PI / 10), T);
+      if (turned || way % WAYS.length) this.warp(mul(mul(H, T), RECT_INV), p, n, 1);
       q = align(flat, [4, 3]);
       new Float32Array(this.k.memory.buffer, p + 12 * n * n, 2 * n * n).set(this.ideal!);
     });
     const { G, agree } = q!, ok = agree >= 0.25; // too much is covered to measure a slip, so trust what we had
-    const toMm = ok ? mul(inv(G), RECT_INV) : RECT_INV;
-    const tips = decode(t, body, this.thresh).map((d): Tip => {
+    const toMm = mul(T, ok ? mul(inv(G), RECT_INV) : RECT_INV);
+    const tips = decode(t, body, thresh).map((d): Tip => {
       const p = at(toMm, d.x, d.y), e = at(toMm, d.x + d.ax * 20, d.y + d.ay * 20), w = Math.hypot(e[0] - p[0], e[1] - p[1]);
       return { x: p[0], y: p[1], conf: d.conf, hidden: d.hidden, ax: w > 1e-6 ? (e[0] - p[0]) / w : 0, ay: w > 1e-6 ? (e[1] - p[1]) / w : 0 };
     });
-    return { tips, H: ok ? unit(mul(H, G)) : H, agree, moved: ok ? Math.hypot(G[2], G[5]) : 0, view: small! };
+    return { tips, H: ok ? unit(mul(mul(H, T), mul(G, inv(T)))) : H, agree, moved: ok ? Math.hypot(G[2], G[5]) : 0, view: small!, turned };
   }
 
   /**
-   * Where is the 20? The colours leave ten options. Two clues decide: the printed numbers, as far as they can be read, and how
-   * boards hang, with the 20 at the top. Missing or ruined numbers add nothing, so the second clue takes over.
+   * Where is the 20? There are twenty options, and the colours leave ten: a 20 is dark. Two more clues decide: the printed
+   * numbers, as far as they can be read, and how boards hang, with the 20 at the top. Missing or ruined numbers add nothing, so
+   * the other clues take over. Some people turn the number ring to wear the board evenly, which can leave the 20 on a light
+   * sector, so numbers that are clearly readable beat the colours too.
    */
   orient(H: M3, up: Up = UP): Found {
     const lp: Float32Array[] = [];
@@ -145,7 +153,13 @@ export class Detector {
       for (const v of t.data) z += Math.exp(v - mx);
       lp.push(t.data.map((v) => Math.max(-4, v - mx - Math.log(z))));
     }
-    return choose(H, Array.from({ length: 10 }, (_, r) => lp.reduce((a, l, k) => a + l[sectorAt(k + 2 * r) - 1], 0)), up);
+    return choose(H, Array.from({ length: 20 }, (_, r) => lp.reduce((a, l, k) => a + l[sectorAt(k + r) - 1], 0)), up);
+  }
+
+  /** Looks at one picture in several ways and lets them vote. */
+  study(H: M3, ways = WAYS.length): Look {
+    const all = Array.from({ length: ways }, (_, w) => this.look(H, LOW, w));
+    return { ...all[0], tips: vote(all.map((l) => l.tips)) };
   }
 
   /** From roughly right to exact. Tries a few starting points when the first does not settle. */
@@ -179,22 +193,47 @@ export class Detector {
   }
 }
 
-/** Picks one of the ten rotations from the votes of the printed numbers and the direction the 20 should be in. */
+/** Is the 20 on a light sector? That happens when the number ring was turned by an odd number of sectors. */
+function ringTurned(f: Float32Array, ideal: Float32Array): boolean {
+  const n = CROP, m = n * n;
+  let s = 0;
+  for (let y = 1; y < n; y += 3) for (let x = 1; x < n; x += 3) { const i = y * n + x; s += ideal[i] * (ideal[m + i] < 0 ? (f[i] + f[m + i] + f[2 * m + i]) / 3 : f[m + i] - f[i]); }
+  return s > 0;
+}
+
+/** Picks one of the twenty rotations from the votes of the printed numbers, the colours and the direction the 20 should be in. */
 export function choose(H: M3, votes: number[], up: Up = UP): Found {
   const v = votes.map((q, r) => {
-    const K = mul(H, rot((-36 * r * Math.PI) / 180)), c = at(K, 0, 0), t = at(K, 0, 100), dx = t[0] - c[0], dy = t[1] - c[1];
+    const K = mul(H, rot((-18 * r * Math.PI) / 180)), c = at(K, 0, 0), t = at(K, 0, 100), dx = t[0] - c[0], dy = t[1] - c[1];
     const a = (Math.acos(Math.max(-1, Math.min(1, (dx * up.x + dy * up.y) / Math.hypot(dx, dy)))) * 180) / Math.PI;
-    return q - Math.min(up.sure ? 40 : 12, 0.5 * (a / (up.sure ? 6 : 10)) ** 2);
+    return q - Math.min(up.sure ? 40 : 12, 0.5 * (a / (up.sure ? 6 : 10)) ** 2) - (r % 2 === (up.turned ? 1 : 0) ? 0 : up.sure ? 30 : 14);
   });
   const r = v.indexOf(Math.max(...v)), s = [...v].sort((a, b) => b - a);
-  return { H: unit(mul(H, rot((-36 * r * Math.PI) / 180))), margin: s[0] - s[1], read: votes[r] - median(votes) > 8 };
+  return { H: unit(mul(H, rot((-18 * r * Math.PI) / 180))), margin: s[0] - s[1], read: votes[r] - median(votes) > 8 };
 }
 
 /** The 256 x 256 view of a second look -> board mm. */
 const LOOK_INV: M3 = [520 / 256, 0, -260, 0, -520 / 256, 260, 0, 0, 1];
 
+/** Equivalent ways to look at a board: turned by two numbers at a time, every other one in a mirror. */
+export const WAYS: M3[] = [[0, 0], [0, 1], [1, 0], [-1, 1], [4, 0], [5, 1], [-3, 0], [3, 1]].map(([k, m]) => mul(rot((k * Math.PI) / 5), [m ? -1 : 1, 0, 0, 0, 1, 0, 0, 0, 1]));
+/** Weakest peak worth a vote. */
 const LOW = 0.08;
-const HIDDEN = 18;
+/** How sure they have to be together: in a single photo, and while watching, when the tracker knows where the picture changed. */
+export const CLEAR = 0.3, FAINT = 0.1;
+
+/** Puts together what several looks at the same picture saw. Sure is what all of them see. */
+export function vote(looks: Tip[][], thresh = CLEAR): Tip[] {
+  const sum: { t: Tip; w: number; by: Set<number>; seen: number }[] = [];
+  for (const { t, i } of looks.flatMap((l, i) => l.map((t) => ({ t, i }))).sort((a, b) => b.t.conf - a.t.conf)) {
+    const d = (g: { t: Tip }) => Math.hypot(g.t.x - t.x, g.t.y - t.y), g = sum.filter((q) => !q.by.has(i) && d(q) < 7).sort((a, b) => d(a) - d(b))[0];
+    if (!g) { sum.push({ t: { ...t }, w: t.conf, by: new Set([i]), seen: t.hidden ? 0 : t.conf }); continue; }
+    g.w += t.conf; g.by.add(i); if (!t.hidden) g.seen += t.conf;
+    g.t.x += ((t.x - g.t.x) * t.conf) / g.w; g.t.y += ((t.y - g.t.y) * t.conf) / g.w;
+  }
+  return sum.map(({ t, w, seen }) => ({ ...t, conf: w / looks.length, hidden: seen < w / 2 })).filter((t) => t.conf > thresh).sort((a, b) => b.conf - a.conf);
+}
+const HIDDEN = 24;
 /** ... and only on the scoring part of the board, in flattened pixels, because anywhere else it scores nothing. */
 const REACH = 196;
 

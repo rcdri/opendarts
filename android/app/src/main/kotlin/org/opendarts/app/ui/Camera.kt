@@ -136,9 +136,9 @@ private fun Live(model: Model, nav: Nav) {
     Txt(verdict(h, cam.read), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.strong)
     Btn(if (running) "Back to the game" else "Done", { if (running) nav.play() else nav.home() }, Modifier.fillMaxWidth(), Kind.BIG)
     if (h != null && !cam.demo) Flow {
-        // two sectors at a time: the colours already rule out everything in between
-        Btn("Turn left", { cam.relock(mul(h, rot(-36 * PI / 180))) }, icon = "turn")
-        Btn({ cam.relock(mul(h, rot(36 * PI / 180))) }) { Icon("turn", flip = true); Txt("Turn right", style = Type.strong) }
+        // one number at a time
+        Btn("Turn left", { cam.relock(mul(h, rot(-18 * PI / 180))) }, icon = "turn")
+        Btn({ cam.relock(mul(h, rot(18 * PI / 180))) }) { Icon("turn", flip = true); Txt("Turn right", style = Type.strong) }
         Btn(if (edit) "Save position" else "Adjust by hand", { if (edit) cam.relock(cam.h); edit = !edit }, on = edit)
         Btn("Find again", { edit = false; cam.relock(null) })
     }

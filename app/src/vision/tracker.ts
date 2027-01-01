@@ -1,14 +1,14 @@
 /** Turns a stream of camera frames into "a dart landed here" and "the darts were taken out". */
 import { type Dart, R, SECTORS, hit } from '../engine/board';
 import { Change } from './change';
-import type { Frame, Look, Tip, Up } from './detect';
+import { FAINT, type Frame, type Look, type Tip, type Up } from './detect';
 import { type M3, at, inv } from './geom';
 
 /** The parts of Detector the tracker needs, so tests can stand in for it. */
 export interface Eyes {
   setFrame(f: Frame): void;
   thumb(w: number, h: number): Uint8Array;
-  look(H: M3): Look;
+  look(H: M3, thresh?: number): Look;
   locate(up?: Up): { H: M3; margin: number; read?: boolean } | null;
 }
 
@@ -51,6 +51,8 @@ const BRIEF = 650, SMALL = 0.12, VISIT = 1500;
 const GONE = 1500, GONE_HAND = 6000;
 /** ... and when a hand took at least two of them and left something behind. */
 const GONE_MOST = 3000;
+/** From here on a sighting is trusted without knowing where the picture changed. */
+const SURE = 0.35;
 
 /** How close a spot is to the nearest scoring wire, in mm. */
 export function wireGap(x: number, y: number): number {
@@ -84,6 +86,9 @@ export class Tracker {
   /** The board without the darts of this turn. Only what differs from it can be a dart. */
   private base: Uint8Array | null = null;
   private view: Uint8Array | undefined;
+  /** The board as it was before the last movement, and the newest view with the movement it came after. */
+  private before: Uint8Array | null = null;
+  private last: { v: Uint8Array; move: number } | null = null;
   private move: Motion = { id: 0, from: -1e9, to: -1e9, peak: 0, armed: false, spent: true };
   /** Extra opinion from a second camera, refreshed from outside. */
   merge: ((tips: Tip[]) => Tip[]) | null = null;
@@ -98,8 +103,8 @@ export class Tracker {
   lock(H: M3, sure = false) {
     this.H = H;
     const c = at(H, 0, 0), t = at(H, 0, 100), n = Math.hypot(t[0] - c[0], t[1] - c[1]);
-    this.base = null;
-    this.up = { x: (t[0] - c[0]) / n, y: (t[1] - c[1]) / n, sure: sure || !!this.up?.sure };
+    this.base = this.before = this.last = null;
+    this.up = { x: (t[0] - c[0]) / n, y: (t[1] - c[1]) / n, sure: sure || !!this.up?.sure, turned: this.up?.turned };
     this.mask = null;
     this.dirty = true;
     this.bad = 0;
@@ -174,7 +179,7 @@ export class Tracker {
     if (this.still < 2 || !(this.dirty || unsure || now - this.lastLook > 2500)) return done(status());
     this.lastLook = now;
     this.dirty = false;
-    const q = this.eyes.look(this.H!);
+    const q = this.eyes.look(this.H!, FAINT);
     if (q.agree < 0.25) {
       // the board is covered or the phone was knocked
       if (++this.bad >= 4) {
@@ -185,8 +190,10 @@ export class Tracker {
       return done(status(), true);
     }
     this.bad = 0;
+    if (this.up) this.up.turned = q.turned;
     if (q.moved > 0.6) { this.H = q.H; this.mask = null; }
     this.view = q.view;
+    if (q.view) { if (this.last && this.last.move !== this.move.id) this.before = this.last.v; this.last = { v: q.view, move: this.move.id }; }
     const own = this.sift(q.tips), tips = this.merge ? this.merge(own) : own;
     this.take(tips, events);
     return done(status(), true, tips);
@@ -268,7 +275,7 @@ export class Tracker {
       this.base = this.view ?? null;
       events.push({ t: 'visit' });
     }
-    if (this.room > 0) for (const t of fresh) if (this.darts.filter((d) => !d.told).length < this.room) this.darts.push({ id: this.id++, x: t.x, y: t.y, ax: t.ax, ay: t.ay, conf: t.conf, n: 1, missed: 0, told: false, hidden: !!t.hidden, born: this.move.id, seen: this.move.id, since: 0 });
+    if (this.room > 0) for (const t of this.likely(fresh)) if (this.darts.filter((d) => !d.told).length < this.room) this.darts.push({ id: this.id++, x: t.x, y: t.y, ax: t.ax, ay: t.ay, conf: t.conf, n: 1, missed: 0, told: false, hidden: !!t.hidden, born: this.move.id, seen: this.move.id, since: 0 });
     for (const d of up) if (d.missed) this.hide(d);
     // Someone took most of the darts out. What is left has been forgotten, or was never a dart.
     const gone = up.filter((d) => d.missed >= 3 && !d.under && d.seen < this.hand);
@@ -277,12 +284,32 @@ export class Tracker {
     // announce the ones we are sure about: clear sightings straight away, close calls after a few more looks
     for (const d of this.darts) {
       if (d.told || d.missed || this.room <= 0) continue;
-      const need = d.hidden ? 4 : (d.conf > 0.7 ? 1 : 2) + (wireGap(d.x, d.y) < 2.5 ? 2 : 0);
+      const need = d.hidden ? 4 : (d.conf > 0.7 ? 1 : d.conf > SURE ? 2 : 3) + (wireGap(d.x, d.y) < 2.5 ? 2 : 0);
       if (d.n < need) continue;
       d.told = true;
       this.room--;
       events.push({ t: 'dart', id: d.id, dart: hit(d.x, d.y), conf: d.conf });
     }
+  }
+
+  /**
+   * Which new sightings are darts? One dart lands at a time, and it can only be where the picture has just changed. So the
+   * best sighting there is believed even when it is faint, and anything else has to be clear.
+   */
+  private likely(fresh: Tip[]): Tip[] {
+    const c = this.before && this.view ? new Change(this.view, this.before) : null;
+    if (!c) return fresh.filter((t) => t.hidden || t.conf >= SURE);
+    const lim = Math.max(12, 2.5 * c.usual);
+    let n = this.darts.filter((d) => d.born === this.move.id).length;
+    return fresh.map((t) => { const inside = Math.hypot(t.x, t.y) < R.d1 + 3, k = c.at(t.x, t.y) / lim; return { t, inside, k, s: t.conf * (inside ? 1 : 0.5) * Math.min(1, k / 1.5) }; })
+      .sort((a, b) => b.s - a.s)
+      .filter(({ t, inside, k }) => {
+        // nothing changed here, so it has to be very clear; next to the board are more things that look like darts
+        const need = k < 1 ? (inside ? 0.8 : 2) : n ? 0.5 : !inside ? 0.3 : k < 1.5 ? 0.2 : 0;
+        if (t.conf < need) return false;
+        n++;
+        return true;
+      }).map((q) => q.t);
   }
 
   /** Is a dart we can't see behind a newer one? */
