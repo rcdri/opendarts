@@ -76,10 +76,11 @@ export class Detector {
     return Math.atan2(im, re) / 10;
   }
 
-  findBoard(): M3 | null {
+  /** near: a rough board position. The picture is flattened with it first, which turns a steep view into an easy one. */
+  findBoard(near?: M3): M3 | null {
     const { w, h } = this.f, n = 256, s = n / Math.max(w, h), ox = (n - w * s) / 2, oy = (n - h * s) / 2;
-    const Li: M3 = [1 / s, 0, -ox / s, 0, 1 / s, -oy / s, 0, 0, 1];
-    const [t] = this.board.run(n, n, (p) => this.warp(Li, p, n, Math.max(1, Math.min(4, Math.round(1 / s)))));
+    const Li: M3 = near ? mul(near, LOOK_INV) : [1 / s, 0, -ox / s, 0, 1 / s, -oy / s, 0, 0, 1];
+    const [t] = this.board.run(n, n, (p) => this.warp(Li, p, n, near ? 1 : Math.max(1, Math.min(4, Math.round(1 / s)))));
     const g = t.w, mask = new Float32Array(g * g);
     let best = -1e9, bi = 0;
     for (let i = 0; i < g * g; i++) { mask[i] = sig(t.data[i]); if (t.data[g * g + i] > best) { best = t.data[g * g + i]; bi = i; } }
@@ -88,7 +89,10 @@ export class Detector {
     let sw = 0, sx = 0, sy = 0;
     for (let y = Math.max(0, by - 2); y < Math.min(g, by + 3); y++) for (let x = Math.max(0, bx - 2); x < Math.min(g, bx + 3); x++) { const q = sig(t.data[g * g + y * g + x]); sw += q; sx += q * x; sy += q * y; }
     const bull: P2 = [(sx / sw + 0.5) * 4, (sy / sw + 0.5) * 4];
-    const m = 6 / s, ok = (x: number, y: number) => { const X = ((x + 0.5) * 4 - ox) / s, Y = ((y + 0.5) * 4 - oy) / s; return X > m && X < w - m && Y > m && Y < h - m; };
+    const m = 6 / s, ok = (x: number, y: number) => { // ignore outline points that touch the edge of the photo
+      const u = (x + 0.5) * 4, v = (y + 0.5) * 4, z = Li[6] * u + Li[7] * v + Li[8], X = (Li[0] * u + Li[1] * v + Li[2]) / z, Y = (Li[3] * u + Li[4] * v + Li[5]) / z;
+      return z * Li[8] > 0 && X > m && X < w - m && Y > m && Y < h - m;
+    };
     const pts: P2[] = [];
     for (let y = 0; y < g; y++)
       for (let x = 0; x < g; x++) {
@@ -159,12 +163,16 @@ export class Detector {
     return new Float32Array(this.k.memory.buffer, this.flat, 3 * CROP * CROP);
   }
 
-  /** Everything needed to start scoring from this camera position. */
+  /** Everything needed to start scoring from this camera position. When lining up fails, flatten with what we have and look again. */
   locate(up?: Up): Found | null {
-    const H = this.findBoard();
-    if (!H) return null;
-    const q = this.refine(H);
-    return q.agree < 0.2 ? null : this.orient(q.H, up);
+    let H = this.findBoard(), best = { H: H!, agree: 0 };
+    for (let i = 0; i < 3 && H; i++) {
+      const q = this.refine(H);
+      if (q.agree > best.agree) best = q;
+      if (q.agree > 0.45) break;
+      H = this.findBoard(H);
+    }
+    return best.agree < 0.2 ? null : this.orient(best.H, up);
   }
 }
 
@@ -178,6 +186,9 @@ export function choose(H: M3, votes: number[], up: Up = UP): Found {
   const r = v.indexOf(Math.max(...v)), s = [...v].sort((a, b) => b - a);
   return { H: unit(mul(H, rot((-36 * r * Math.PI) / 180))), margin: s[0] - s[1], read: votes[r] - median(votes) > 8 };
 }
+
+/** The 256 x 256 view of a second look -> board mm. */
+const LOOK_INV: M3 = [520 / 256, 0, -260, 0, -520 / 256, 260, 0, 0, 1];
 
 const LOW = 0.08;
 const HIDDEN = 6;

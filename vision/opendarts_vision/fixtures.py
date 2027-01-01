@@ -10,7 +10,7 @@ from . import sim
 from .evaluate import load
 from .textures import make_texture
 
-SCENES = [dict(seed=901, max_tilt=15, darts=3), dict(seed=902, min_tilt=25, max_tilt=45, darts=3), dict(seed=903, min_tilt=45, max_tilt=60, darts=2), dict(seed=904, min_tilt=20, max_tilt=50, darts=3, group=12), dict(seed=905, max_tilt=40, darts=0), dict(seed=906, min_tilt=30, max_tilt=55, darts=3, junk=1.0)]
+SCENES = [dict(seed=901, max_tilt=15, darts=3), dict(seed=902, min_tilt=25, max_tilt=45, darts=3), dict(seed=903, min_tilt=45, max_tilt=60, darts=2), dict(seed=904, min_tilt=20, max_tilt=50, darts=3, group=12), dict(seed=905, max_tilt=40, darts=0), dict(seed=906, min_tilt=30, max_tilt=55, darts=3, junk=1.0), dict(seed=907, min_tilt=70, max_tilt=76, darts=2)]
 
 
 def main():

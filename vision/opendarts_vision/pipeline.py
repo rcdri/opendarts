@@ -102,6 +102,10 @@ def crossings(mask, valid):
     return (np.concatenate(out) + .5) * (256 / g)
 
 
+# board mm -> the 256 x 256 view of a second look
+LOOK = np.array([[256 / 520, 0, 128], [0, -256 / 520, 128], [0, 0, 1.0]])
+
+
 class Pipeline:
     def __init__(self, board, tip, number=None, thresh=0.35):
         self.board, self.tip, self.number, self.thresh = board.eval(), tip.eval(), number and number.eval(), thresh
@@ -111,8 +115,9 @@ class Pipeline:
         return torch.from_numpy(x[..., ::-1].transpose(2, 0, 1).copy())[None].float() / 255 if x.ndim == 3 else torch.from_numpy(x[..., ::-1].transpose(0, 3, 1, 2).copy()).float() / 255
 
     @torch.no_grad()
-    def find_board(self, im):
-        L = letterbox(im.shape)
+    def find_board(self, im, near=None):
+        """near: a rough board position. The picture is flattened with it first, which turns a steep view into an easy one."""
+        L = letterbox(im.shape) if near is None else LOOK @ np.linalg.inv(near)
         x = cv2.warpPerspective(im, L, (256, 256), flags=cv2.INTER_AREA)
         o = torch.sigmoid(self.board(self._t(x)))[0].numpy()
         mask, heat = o
@@ -127,9 +132,11 @@ class Pipeline:
         c = (np.arange(64) + .5) * 4
         h, wd = im.shape[:2]
         q = np.linalg.inv(L)
-        px, py = c * q[0, 0] + q[0, 2], c * q[1, 1] + q[1, 2]
-        m = 6 * q[0, 0]
-        valid = np.outer((py > m) & (py < h - m), (px > m) & (px < wd - m))
+        gx, gy = np.meshgrid(c, c)
+        z = q[2, 0] * gx + q[2, 1] * gy + q[2, 2]
+        px, py = (q[0, 0] * gx + q[0, 1] * gy + q[0, 2]) / z, (q[1, 0] * gx + q[1, 1] * gy + q[1, 2]) / z
+        m = 6 * max(wd, h) / 256
+        valid = (py > m) & (py < h - m) & (px > m) & (px < wd - m) & (z * q[2, 2] > 0)
         p = crossings(mask, valid)
         if len(p) < 12:
             return None
@@ -199,6 +206,20 @@ class Pipeline:
     def flatten(im, H):
         return cv2.warpPerspective(im, R @ np.linalg.inv(H), (CROP, CROP), flags=cv2.INTER_LINEAR)
 
+    def locate(self, im):
+        """Find the board and line it up. When that fails, flatten with what we have and look again."""
+        H, best = self.find_board(im), None
+        for _ in range(3):
+            if H is None:
+                break
+            K, q = self.refine(im, H)
+            if best is None or q["agree"] > best[1]["agree"]:
+                best = K, q
+            if q["agree"] > .45:
+                break
+            H = self.find_board(im, H)
+        return best
+
     def refine(self, im, H):
         """From roughly right to exact. Tries a few starting points when the first does not settle."""
         best = None
@@ -252,12 +273,10 @@ class Pipeline:
 
     def __call__(self, im, H=None, orient=True):
         if H is None:
-            H = self.find_board(im)
-            if H is None:
+            q = self.locate(im)
+            if q is None or q[1]["agree"] < .2:
                 return None
-            H, q = self.refine(im, H)
-            if q["agree"] < .2:
-                return None
+            H = q[0]
             if orient:
                 H, _, _ = self.orient(im, H)
         mm, conf, H, q = self.look(im, H)
