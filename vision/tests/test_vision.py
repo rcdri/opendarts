@@ -1,0 +1,84 @@
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from opendarts_vision import board, data, export, nets, pipeline, sim
+from opendarts_vision.textures import make_texture
+
+
+@pytest.fixture(scope="module")
+def tex():
+    return make_texture(0)
+
+
+def test_scores():
+    for p, want in {(0, 0): (25, 2), (0, 12): (25, 1), (0, 102): (20, 3), (0, 165): (20, 2), (0, 130): (20, 1), (165, 0): (6, 2), (0, -130): (3, 1), (0, 175): (0, 0)}.items():
+        assert board.score(*p) == want, p
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_geometry_recovers_the_camera(tex, seed):
+    """The outline of the board and the bull must give back the exact camera position, apart from rotation."""
+    _, lab = sim.render(seed + 50, tex, max_tilt=75, spp=1)
+    H, a = lab["H"], np.linspace(0, 2 * np.pi, 200)
+    e = pipeline.fit_ellipse(board.apply_h(H, np.stack([170 * np.cos(a), 170 * np.sin(a)], 1)))
+    K = np.linalg.inv(pipeline.homography_from_disc(*e, board.apply_h(H, [[0, 0]])[0])) @ H
+    r = np.hypot(*board.apply_h(K, np.stack([100 * np.cos(a), 100 * np.sin(a)], 1)).T)
+    assert np.abs(r - 100).max() < .5
+
+
+def test_same_scene_with_fewer_darts(tex):
+    kw = dict(darts=3, hand_prob=0, spp=1, max_tilt=50)
+    q = [sim.render(77, tex, show=k, **kw) for k in range(4)]
+    assert [len(x[1]["tips"]) for x in q] == [0, 1, 2, 3]
+    assert all(np.allclose(x[1]["H"], q[0][1]["H"]) for x in q)
+    assert np.allclose(q[1][1]["tips"][0], q[3][1]["tips"][0])
+
+
+def test_dart_ids_line_up_with_labels(tex):
+    _, lab = sim.render(78, tex, darts=3, hand_prob=0, max_tilt=40)
+    ids = sim.dart_ids(78, darts=3, hand_prob=0, max_tilt=40)
+    for i in np.nonzero(lab["vis"] > .9)[0]:
+        x, y = board.apply_h(lab["H"], lab["tips"][i:i + 1])[0].round().astype(int)
+        assert (ids[y - 9:y + 10, x - 9:x + 10] == i + 1).any()
+
+
+@pytest.mark.parametrize("net,shape", [(nets.BoardNet, (3, 64, 64)), (nets.TipNet, (3, 64, 64)), (nets.NumberNet, (3, 32, 32))])
+def test_export(net, shape, tmp_path):
+    m = net().eval()
+    export.save(m, shape, str(tmp_path / "m.odn"))
+    b = (tmp_path / "m.odn").read_bytes()
+    assert b[:4] == b"ODN1"
+    n = int.from_bytes(b[4:8], "little")
+    h = json.loads(b[8:8 + n])
+    assert h["ops"] and h["outs"]
+    export.save(m, shape, str(tmp_path / "again.odn"))  # exporting twice must not change anything
+    assert (tmp_path / "again.odn").read_bytes() == b
+
+
+def test_votes_find_a_hidden_tip():
+    """A dart body whose tip has no peak in the score map still yields a tip where the body points."""
+    p = pipeline.Pipeline(nets.BoardNet(), nets.TipNet())
+    t, d = np.full((3, 240, 240), -9., np.float32), np.full((3, 120, 120), -9., np.float32)
+    d[1:] = 0
+    for k in range(4, 18):  # a shaft running away from (200, 200)
+        x, y = 50 + k, 50 - k
+        for o in (0, 1):
+            d[:, y, x + o] = [5, (200 - (x + o + .5) * 4) / 32, (200 - (y + .5) * 4) / 32]
+    tips, conf = p.decode(t, d)
+    assert len(tips) == 1 and np.hypot(*(tips[0] - 200)) < 1
+    assert np.allclose(p.axes[0], [.707, -.707], atol=.08)
+
+
+def test_targets_have_one_peak_per_dart():
+    heat, *_ = data.tip_targets(np.array([[100.3, 60.7], [200, 200]]), [1, 1], 320)
+    assert (np.asarray(heat).squeeze() > .7).sum() >= 2
+
+
+def test_models_are_small():
+    assert sum(p.numel() for m in (nets.BoardNet, nets.TipNet, nets.NumberNet) for p in m().parameters()) < 500_000
+
+
+torch.set_num_threads(1)

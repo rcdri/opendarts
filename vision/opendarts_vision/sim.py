@@ -10,7 +10,7 @@ _LIB = None
 
 
 class Config(C.Structure):
-    _fields_ = [("darts", C.c_int32), ("junk", C.c_float), ("min_tilt", C.c_float), ("max_tilt", C.c_float), ("spp", C.c_int32), ("hand_prob", C.c_float), ("size_cap", C.c_int32), ("group", C.c_float)]
+    _fields_ = [("darts", C.c_int32), ("junk", C.c_float), ("min_tilt", C.c_float), ("max_tilt", C.c_float), ("spp", C.c_int32), ("hand_prob", C.c_float), ("size_cap", C.c_int32), ("group", C.c_float), ("show", C.c_int32)]
 
 
 class Labels(C.Structure):
@@ -33,17 +33,17 @@ def _lib():
     return _LIB
 
 
-def dart_ids(seed, darts=-1, junk=-1.0, min_tilt=0.0, max_tilt=64.0, spp=3, hand_prob=0.06, size_cap=0, group=0.0):
+def dart_ids(seed, darts=-1, junk=-1.0, min_tilt=0.0, max_tilt=64.0, spp=3, hand_prob=0.06, size_cap=0, group=0.0, show=-1):
     """Per-pixel dart index + 1 for the same seed and settings as render()."""
-    cfg, w, h = Config(darts, junk, min_tilt, max_tilt, spp, hand_prob, size_cap, group), C.c_int32(), C.c_int32()
+    cfg, w, h = Config(darts, junk, min_tilt, max_tilt, spp, hand_prob, size_cap, group, show), C.c_int32(), C.c_int32()
     buf = np.empty(1024 * 1024, np.uint8)
     _lib().ds_ids(seed, C.byref(cfg), buf.ctypes.data, C.byref(w), C.byref(h))
     return buf[:w.value * h.value].reshape(h.value, w.value).copy()
 
 
-def render(seed, tex, darts=-1, junk=-1.0, min_tilt=0.0, max_tilt=64.0, spp=3, hand_prob=0.06, size_cap=0, group=0.0):
+def render(seed, tex, darts=-1, junk=-1.0, min_tilt=0.0, max_tilt=64.0, spp=3, hand_prob=0.06, size_cap=0, group=0.0, show=-1):
     """Returns (rgb image, dict). The dict has H (board mm -> pixel), tips (n x 2 mm) and visibility per tip."""
-    cfg, lab = Config(darts, junk, min_tilt, max_tilt, spp, hand_prob, size_cap, group), Labels()
+    cfg, lab = Config(darts, junk, min_tilt, max_tilt, spp, hand_prob, size_cap, group, show), Labels()
     buf = np.empty(1024 * 1024 * 3, np.uint8)
     _lib().ds_render(seed, C.byref(cfg), tex.ctypes.data if tex is not None else None, 0 if tex is None else tex.shape[0], buf.ctypes.data, C.byref(lab))
     t = np.array(lab.tips[:lab.n * 4], np.float32).reshape(-1, 4)

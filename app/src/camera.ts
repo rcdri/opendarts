@@ -21,10 +21,13 @@ export const cam = {
   flavour: signal(''),
   stream: signal<MediaStream | null>(null),
   tips: signal<Tip[]>([]),
+  /** Picture being shown in demo mode. */
+  still: signal(''),
 };
 
 const LONG = 1280;
 let worker: Worker | null = null, ready: Promise<void> | null = null, video: HTMLVideoElement | null = null, canvas: HTMLCanvasElement | null = null, ctx: CanvasRenderingContext2D | null = null;
+let demo: { imgs: HTMLImageElement[]; i: number; at: number } | null = null;
 let timer = 0, waiting = false, lock: { release(): Promise<void> } | null = null;
 let photoDone: ((r: Extract<FromWorker, { t: 'photo' }>) => void) | null = null;
 /** Where each dart the camera reported sits in the match, so a better look can correct it. */
@@ -72,8 +75,11 @@ function step(m: Extract<FromWorker, { t: 'step' }>) {
 
 function tick() {
   timer = window.setTimeout(tick, document.hidden ? 1000 : 140);
-  if (!video || waiting || video.readyState < 2 || !video.videoWidth) return;
-  const s = Math.min(1, LONG / Math.max(video.videoWidth, video.videoHeight)), w = Math.round(video.videoWidth * s), h = Math.round(video.videoHeight * s);
+  if (waiting) return;
+  const src = demo ? demoFrame() : video && video.readyState >= 2 && video.videoWidth ? video : null;
+  if (!src) return;
+  const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth, sh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+  const s = Math.min(1, LONG / Math.max(sw, sh)), w = Math.round(sw * s), h = Math.round(sh * s);
   if (!canvas || canvas.width !== w || canvas.height !== h) {
     if (canvas) send({ t: 'lock', H: null }); // the phone was turned
     canvas = document.createElement('canvas');
@@ -81,13 +87,41 @@ function tick() {
     ctx = canvas.getContext('2d', { willReadFrequently: true });
     cam.size.value = [w, h];
   }
-  ctx!.drawImage(video, 0, 0, w, h);
+  ctx!.drawImage(src, 0, 0, w, h);
   const buf = ctx!.getImageData(0, 0, w, h).data.buffer as ArrayBuffer;
   waiting = true;
   send({ t: 'frame', buf, w, h, now: performance.now() }, [buf]);
 }
 
+/** The next dart is only thrown once the last one has been scored and the game is ready for it. */
+function demoFrame(): HTMLImageElement {
+  const d = demo!, g = game.value, now = performance.now(), n = d.i % 4, scored = g ? g.turn.length : 0;
+  if (cam.status.value !== 'searching' && g && !g.over && now - d.at > (n === 3 ? 3200 : 1900) && (n === 3 ? g.turnDone : scored === n || now - d.at > 6000)) {
+    d.i = (d.i + 1) % d.imgs.length; d.at = now;
+    cam.still.value = d.imgs[d.i].src;
+  }
+  return d.imgs[d.i];
+}
+
+/** Plays rendered pictures through the real scoring code, for people without a board at hand. */
+export async function startDemo() {
+  stopCamera();
+  cam.busy.value = true;
+  cam.error.value = '';
+  try {
+    const list = (await (await fetch('./demo/list.json')).json()) as string[];
+    const imgs = await Promise.all(list.map(async (f) => { const i = new Image(); i.src = `./demo/${f}`; await i.decode(); return i; }));
+    await boot();
+    demo = { imgs, i: 0, at: performance.now() };
+    cam.still.value = imgs[0].src;
+    cam.on.value = true;
+    cam.status.value = 'searching';
+    tick();
+  } catch { cam.error.value = 'The demo could not be loaded.'; } finally { cam.busy.value = false; }
+}
+
 export async function startCamera() {
+  if (demo) stopCamera();
   if (cam.on.value || cam.busy.value) return;
   cam.busy.value = true;
   cam.error.value = '';
@@ -122,7 +156,7 @@ export function stopCamera() {
   cam.on.value = false;
   cam.status.value = 'off';
   cam.H.value = null;
-  video = null; canvas = null; waiting = false;
+  video = null; canvas = null; waiting = false; demo = null; cam.still.value = '';
   void lock?.release().catch(() => {});
   send({ t: 'lock', H: null });
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'preact/hooks';
-import { cam, startCamera } from '../camera';
+import { cam, startCamera, stopCamera } from '../camera';
 import { BOT_NAMES, botDart } from '../engine/bot';
 import { type Dart, label, points } from '../engine/board';
 import { perTurn } from '../engine/play';
@@ -41,7 +41,7 @@ function Over({ m, g }: { m: Match; g: Game }) {
         {room.role.value !== 'guest' && <button class="big" onClick={() => start(m.game, m.opts, m.players.length > 1 ? [...m.players.slice(1), m.players[0]] : m.players)}>Play again</button>}
         <a class="btn" href="#/stats">Stats</a>
         <button onClick={undoLast}>Undo last dart</button>
-        <button onClick={() => { match.value = null; go('/'); }}>Done</button>
+        <button onClick={() => { if (cam.still.value) stopCamera(); match.value = null; go('/'); }}>Done</button>
       </div>
     </div>
   );
@@ -60,7 +60,7 @@ export function Play() {
     <main class={'play' + (on ? ' far' : '') + (g.over ? ' done' : '')} style={{ '--c': who.color }}>
       <section class="hero" aria-live="polite">
         <div class="bar">
-          <a class="icon" href="#/" aria-label="Leave game"><Icon n="back" /></a>
+          <a class="icon" href="#/" aria-label="Leave game" onClick={() => { if (cam.still.value) { stopCamera(); match.value = null; } }}><Icon n="back" /></a>
           <h1>{who.name}{who.bot ? <small>{BOT_NAMES[who.bot]}</small> : null}</h1>
           {room.role.value && <a class="chip" href="#/room">{room.live.value ? room.code.value : 'Offline'}</a>}
           <button class="icon" aria-label={settings.value.voice ? 'Turn the caller off' : 'Turn the caller on'} onClick={() => set({ voice: !settings.value.voice })}><Icon n={settings.value.voice ? 'sound' : 'mute'} /></button>
@@ -89,7 +89,7 @@ export function Play() {
 
       <section class="input">
         {g.over ? <Over m={m} g={g} /> : settings.value.pad && !on ? <Pad onDart={human} /> : (
-          <Board aims={g.turnDone ? [] : aims} darts={turn} color={who.color} onDart={can || editing.value !== null ? human : undefined} />
+          cam.still.value ? <figure class="still"><img src={cam.still.value} alt="Rendered picture of the board" /></figure> : <Board aims={g.turnDone ? [] : aims} darts={turn} color={who.color} onDart={can || editing.value !== null ? human : undefined} />
         )}
         {editing.value !== null && <p class="hint">Tap where dart {editing.value - shift + 1} really landed</p>}
       </section>

@@ -110,3 +110,5 @@ main:not(.home):not(.play){max-width:980px;margin:0 auto;padding-left:max(16px,e
 .room section,.settings section{display:grid;gap:12px;justify-items:start}.room p,.settings p{max-width:60ch}.code{font-size:clamp(52px,17vw,110px);font-weight:800;font-stretch:80%;line-height:1;letter-spacing:.04em}.join{max-width:340px}.join input{font-size:22px;font-weight:700}.list{display:grid;gap:8px;width:100%;max-width:420px}details summary{cursor:pointer;font-weight:600;min-height:44px}details p{margin-bottom:12px}
 @media(min-width:900px){.cover .art{right:2vw;top:-20px;width:660px}.cover{min-height:540px}.cover .say{max-width:460px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.plain{background:none;color:#fff;text-decoration:underline;text-underline-offset:4px;padding:0;min-height:44px;justify-self:start;font-weight:500}
+.still{min-height:0;display:grid;place-items:center;overflow:hidden}.still img{max-width:100%;max-height:100%;min-height:0;border-radius:12px;object-fit:contain;height:100%}

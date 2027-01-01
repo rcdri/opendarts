@@ -26,6 +26,12 @@ export const rules = computed(() => (match.value ? rulesOf(match.value.game) : n
 /** Slot of the current turn that is being corrected, if any. */
 export const editing = signal<number | null>(null);
 
+/** A throwaway match for demo mode. It is never saved to the history. */
+export function startDemoMatch() {
+  editing.value = null;
+  match.value = { id: 'demo' + uid(), game: 'x01', opts: { start: 301 }, players: [{ id: 'd1', name: 'Rosa', color: COLORS[0] }, { id: 'd2', name: 'Malik', color: COLORS[2] }], seed: 1, at: Date.now(), ev: [] };
+}
+
 export function start(gameId: string, opts: Opts, who: Player[]) {
   lastGame.value = gameId;
   lastOpts.value = { ...lastOpts.value, [gameId]: opts };
@@ -77,7 +83,7 @@ export async function addMatches(ms: Match[]) { for (const m of ms) await tx('re
 let saved = '';
 effect(() => {
   const m = match.value, g = game.value;
-  if (!m || !g) return;
+  if (!m || !g || m.id.startsWith('demo')) return;
   if (g.over) { saved = m.id; void tx('readwrite', (s) => s.put(m)).then(loadHistory, () => {}); }
   else if (saved === m.id) { saved = ''; void forget(m.id).catch(() => {}); } // the winning dart was undone
 });

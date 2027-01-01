@@ -14,7 +14,7 @@ function offline(): Plugin {
     closeBundle() {
       const all: string[] = [], walk = (d: string) => readdirSync(d).forEach((f) => { const p = join(d, f); if (statSync(p).isDirectory()) walk(p); else all.push(relative(out, p)); });
       walk(out);
-      const files = all.filter((f) => f !== 'sw.js' && !f.endsWith('.map')), h = createHash('sha1');
+      const files = all.filter((f) => f !== 'sw.js' && !f.endsWith('.map') && !f.startsWith('demo')), h = createHash('sha1');
       files.forEach((f) => h.update(f).update(readFileSync(join(out, f))));
       writeFileSync(join(out, 'sw.js'), `const V='od-${h.digest('hex').slice(0, 10)}',F=${JSON.stringify(['./', ...files.filter((f) => f !== 'index.html')])};
 self.addEventListener('install',e=>e.waitUntil(caches.open(V).then(c=>c.addAll(F)).then(()=>self.skipWaiting())));

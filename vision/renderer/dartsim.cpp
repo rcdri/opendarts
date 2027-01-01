@@ -717,6 +717,7 @@ struct DsConfig {
   float hand_prob;
   int32_t size_cap;   // 0: no cap on image size
   float group;        // > 0: darts land in one tight group with at most this spread in mm
+  int32_t show;      // draw only the first N darts, -1 for all. The rest of the scene stays the same
 };
 
 struct DsLabels {
@@ -737,6 +738,7 @@ static bool buildScene(Rng& g, Scene& s, const DsConfig* cfg, const uint8_t* tex
   bool hand = g.p(cfg->hand_prob); if (hand) intruder(g, s);
   placeCamera(g, s, cfg->min_tilt, cfg->max_tilt);
   if (cfg->size_cap > 0) { float k = float(cfg->size_cap) / std::max(s.W, s.H); if (k < 1) { s.W = int(s.W * k); s.H = int(s.H * k); s.fx *= k; s.cx *= k; s.cy *= k; } }
+  if (cfg->show >= 0 && int(s.darts.size()) > cfg->show) s.darts.resize(cfg->show);
   return hand;
 }
 

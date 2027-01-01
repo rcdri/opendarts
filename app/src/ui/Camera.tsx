@@ -49,7 +49,7 @@ function Live() {
   const small = H && Math.hypot(at(H, 170, 0)[0] - at(H, -170, 0)[0], at(H, 170, 0)[1] - at(H, -170, 0)[1]) < 260;
   return (
     <>
-      <div class="view" ref={box} style={{ aspectRatio: `${size[0]} / ${size[1]}` }}>{H && <Overlay H={H} size={size} edit={edit} tips={cam.darts.value} />}</div>
+      <div class="view" ref={box} style={{ aspectRatio: `${size[0]} / ${size[1]}` }}>{cam.still.value && <img src={cam.still.value} alt="Rendered board" />}{H && <Overlay H={H} size={size} edit={edit} tips={cam.darts.value} />}</div>
       <p class="status" role="status">
         {!H ? 'Looking for the board. Get the whole board in the picture.' : small ? 'Board found, but it is small in the picture. Move closer for better accuracy.' : flat && flat < 0.35 ? 'Board found. This is a very steep angle, so darts can hide each other.' : 'Board found. Check that the 20 sits on the 20.'}
       </p>

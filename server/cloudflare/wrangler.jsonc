@@ -1,0 +1,9 @@
+{
+  // Build the app first (npm run build in ../../app), then: npx wrangler deploy
+  "name": "opendarts",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "../../app/dist", "binding": "ASSETS", "run_worker_first": ["/room/*"] },
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

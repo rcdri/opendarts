@@ -3,7 +3,8 @@ import { BOT_NAMES, BOT_SIGMA } from '../engine/bot';
 import { GAMES } from '../engine/games';
 import { rulesOf } from '../engine/play';
 import type { Opts, Player } from '../engine/types';
-import { COLORS, game, lastGame, lastOpts, lineup, match, players, rules, start, uid } from '../store';
+import { COLORS, game, lastGame, lastOpts, lineup, match, players, rules, start, startDemoMatch, uid } from '../store';
+import { cam, startDemo } from '../camera';
 import { Board } from './Board';
 import { Icon, Pick, Toggle, Top, go } from './bits';
 
@@ -22,6 +23,7 @@ export function Home() {
             {live ? <a class="btn big" href="#/play">Resume {rules.value!.name}</a> : <a class="btn big" href={`#/new/${last.id}`}>Play {last.name === 'X01' ? '501' : last.name}</a>}
             <a class="btn" href="#/camera"><Icon n="cam" />Set up camera</a>
           </div>
+          {!live && <button class="plain" disabled={cam.busy.value} onClick={async () => { await startDemo(); if (!cam.error.value) { startDemoMatch(); go('/play'); } }}>{cam.busy.value ? 'Loading the demo' : 'No board handy? Watch it score'}</button>}
         </div>
       </section>
       <nav class="links">

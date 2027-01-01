@@ -57,9 +57,9 @@ def one(it):
     im = cv2.imread(it["file"])
     truth = it["tips"]
     beds = [(h["seg"], h["mul"]) for h in it["hits"]] if it.get("hits") and all(h and h["seg"] is not None for h in it["hits"]) else None
-    want = [score(*t) for t in truth]
+    want = beds or [score(*t) for t in truth]
     out = _P(im, it["H"] if _G else None)
-    r = dict(src=it["src"], n=len(truth), angle=angle(it["H"]), want=int(sum(w[0] for w in want)) if beds is None else None, found=out is not None, file=it["file"])
+    r = dict(src=it["src"], n=len(truth), angle=angle(it["H"]), want=int(sum(w[0] * w[1] for w in want)), found=out is not None, file=it["file"])
     near = [min([np.hypot(*(t - u)) for j, u in enumerate(truth) if j != i], default=999.0) for i, t in enumerate(truth)]
     r["darts"] = [dict(near=float(near[i]), front=float(it["front"][i]) if "front" in it else None, hit=False, same=False, err=None) for i in range(len(truth))]
     if out is None:
@@ -76,7 +76,7 @@ def one(it):
             used.add(i)
             r["darts"][j].update(hit=True, err=float(d), same=out["scores"][i] == want[j])
     r["extra"] = len(mm) - len(used)
-    r["got"], r["want"] = int(sum(s[0] for s in out["scores"])), int(sum(w[0] for w in want))
+    r["got"], r["want"] = int(sum(s * m for s, m in out["scores"])), int(sum(s * m for s, m in want))
     r["total"] = r["got"] == r["want"]
     r["exact"] = len(mm) == len(truth) and all(x["same"] for x in r["darts"])
     r["conf"] = [float(c) for c in out["conf"]]
