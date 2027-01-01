@@ -72,7 +72,7 @@ export function fitEllipse(p: P2[]): { c: P2; m: [number, number, number] } | nu
     const A = zeros(5), b = [0, 0, 0, 0, 0];
     X.forEach(([x, y], i) => {
       const r = [x * x, x * y, y * y, x, y], q = w[i];
-      for (let j = 0; j < 5; j++) { b[j] += r[j] * q; for (let k = 0; k < 5; k++) A[j][k] += r[j] * r[k] * q * q; }
+      for (let j = 0; j < 5; j++) { b[j] += r[j] * q; for (let k = 0; k < 5; k++) A[j][k] += r[j] * r[k] * q; }
     });
     for (let j = 0; j < 5; j++) A[j][j] += 1e-9;
     v = solve(A, b);

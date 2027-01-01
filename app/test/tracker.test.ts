@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import { label } from '../src/engine/board';
+import type { Look, Tip } from '../src/vision/detect';
+import { combine, fuse } from '../src/vision/fuse';
+import { type M3, at, discHomography, fitEllipse, fitHomography, fromFour, inv, mul, rot, unit } from '../src/vision/geom';
+import { type Event, Tracker, wireGap } from '../src/vision/tracker';
+
+const I: M3 = [1, 0, 240, 0, -1, 240, 0, 0, 1];
+const tip = (x: number, y: number, conf = 0.95, extra: Partial<Tip> = {}): Tip => ({ x, y, conf, ax: 0, ay: 0, ...extra });
+
+/** A pretend camera: tests say what is on the board and whether something is moving. */
+class Fake {
+  tips: Tip[] = [];
+  noise = 0;
+  seed = 1;
+  blur = 0.1;
+  shift = 0;
+  looks = 0;
+  setFrame() {}
+  thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length; i++) a[i] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
+  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, res: 0.3, shift: this.shift, blur: this.blur }; }
+  locate() { return { H: I, margin: 9 }; }
+}
+const rig = () => {
+  const cam = new Fake(), tr = new Tracker(cam), log: Event[] = [];
+  let now = 0;
+  const run = (n = 8) => { for (let i = 0; i < n; i++) log.push(...tr.push({ data: new Uint8Array(0), w: 480, h: 480 }, (now += 150)).events); };
+  const wave = () => { cam.noise = 1; run(4); cam.noise = 0; };
+  run();
+  log.length = 0;
+  return { cam, tr, log, run, wave };
+};
+const names = (l: Event[]) => l.map((e) => (e.t === 'dart' ? label(e.dart) : e.t));
+
+describe('tracker', () => {
+  it('reports three darts, then the board being cleared', () => {
+    const { cam, tr, log, run, wave } = rig();
+    for (const p of [[0, 102], [8, 101], [-60, 20]] as [number, number][]) { wave(); cam.tips.push(tip(...p)); run(); }
+    expect(names(log)).toEqual(['T20', 'T20', '14']);
+    expect(tr.room).toBe(0);
+    wave(); cam.tips = []; run();
+    expect(names(log).at(-1)).toBe('cleared');
+  });
+  it('remembers a dart that gets covered by the next one', () => {
+    const { cam, log, run, wave } = rig();
+    wave(); cam.tips = [tip(0, 102)]; run();
+    wave(); cam.tips = [tip(5, 104)]; run();         // first one vanishes behind the second
+    wave(); cam.tips = [tip(5, 104), tip(-80, 0)]; run(20);
+    expect(names(log)).toEqual(['T20', 'T20', '11']);
+  });
+  it('does not mistake one dart for two when the tip position wobbles', () => {
+    const { cam, log, run, wave } = rig();
+    wave();
+    for (let i = 0; i < 12; i++) { cam.tips = [tip((i % 3) * 2 - 2, 130 + (i % 2) * 2)]; run(2); }
+    expect(names(log)).toEqual(['20']);
+  });
+  it('ignores a one-off ghost', () => {
+    const { cam, log, run, wave } = rig();
+    wave(); cam.tips = [tip(50, 50, 0.45)]; run(2); cam.tips = []; run(10);
+    expect(log).toEqual([]);
+  });
+  it('looks more often before calling a dart that is touching a wire', () => {
+    const { cam, log, run, wave } = rig();
+    wave(); cam.tips = [tip(0, 106.5)]; const a = cam.looks; run(12);
+    expect(names(log)).toEqual(['T20']);
+    expect(cam.looks - a).toBeGreaterThanOrEqual(3);
+    expect(wireGap(0, 106.5)).toBeCloseTo(0.5);
+    expect(wireGap(0, 130)).toBeGreaterThan(15);
+  });
+  it('stays quiet while a hand is in the way', () => {
+    const { cam, log, run } = rig();
+    cam.noise = 1; cam.tips = [tip(0, 0)]; run(30);
+    expect(log).toEqual([]);
+  });
+  it('does not take new darts until a full board is cleared', () => {
+    const { cam, log, run, wave } = rig();
+    wave(); cam.tips = [tip(0, 0), tip(0, 130), tip(0, -130)]; run(12);
+    wave(); cam.tips.push(tip(130, 0)); run(12);
+    expect(log.filter((e) => e.t === 'dart').length).toBe(3);
+  });
+  it('finds the board again after the phone is knocked', () => {
+    const { cam, tr, log, run, wave } = rig();
+    wave(); cam.blur = 2; run(6); cam.blur = 0.1; run(4);
+    cam.tips = [tip(0, 102)]; wave(); run();
+    expect(tr.H).not.toBeNull();
+    expect(names(log)).toContain('T20');
+  });
+  it('barely works when nothing changes, to save battery', () => {
+    const { cam, run } = rig();
+    const a = cam.looks; run(100); // 15 seconds
+    expect(cam.looks - a).toBeLessThan(9);
+  });
+});
+
+describe('two cameras', () => {
+  it('finds a tip neither camera can see, where the two lines cross', () => {
+    // true tip at (10, 100). Each camera is 9 mm wrong, but only along the dart.
+    const s = Math.SQRT1_2, a = tip(10 + 9 * s, 100 + 9 * s, 0.3, { ax: s, ay: s, hidden: true }), b = tip(10 - 9 * s, 100 + 9 * s, 0.3, { ax: -s, ay: s, hidden: true });
+    const { tip: t } = combine(a, b);
+    expect(Math.hypot(t.x - 10, t.y - 100)).toBeLessThan(0.3);
+  });
+  it('keeps neighbours apart and drops weak one-sided sightings', () => {
+    const a = [tip(0, 100), tip(6, 100)], b = [tip(0.5, 100.5), tip(6.5, 99.5), tip(-90, 0, 0.4)];
+    expect(fuse(a, b).length).toBe(2);
+    expect(fuse([tip(0, 0)], []).length).toBe(1);
+  });
+});
+
+describe('geometry', () => {
+  const H = unit(mul([0.9, 0.2, 300, -0.15, -0.6, 260, 0.0006, -0.0004, 1], rot(0.1)));
+  it('gets the homography back from the outline and bull', () => {
+    const p = Array.from({ length: 50 }, (_, i) => at(H, 170 * Math.cos(i / 8), 170 * Math.sin(i / 8))), e = fitEllipse(p)!;
+    const K = mul(inv(discHomography(e.c, e.m, at(H, 0, 0))), H);
+    for (const [x, y] of [[100, 0], [0, 100], [-70, 70]]) expect(Math.hypot(...at(K, x, y))).toBeCloseTo(Math.hypot(x, y), 1);
+  });
+  it('shrugs off outliers', () => {
+    const G: M3 = [1.02, 0.01, 3, -0.01, 0.99, -2, 1e-5, 2e-5, 1], a = Array.from({ length: 400 }, (_, i) => [(i % 20) * 24, Math.floor(i / 20) * 24] as [number, number]);
+    const b = a.map((p, i) => (i % 17 ? at(G, ...p) : ([p[0] + 60, p[1] - 40] as [number, number])));
+    const { H: F } = fitHomography(a, b, a.map(() => 1));
+    expect(at(F, 100, 300)[0]).toBeCloseTo(at(G, 100, 300)[0], 0);
+  });
+  it('solves four points exactly', () => {
+    const s: [number, number][] = [[0, 170], [170, 0], [0, -170], [-170, 0]], F = fromFour(s, s.map((p) => at(H, ...p)));
+    expect(at(F, 50, 60)[1]).toBeCloseTo(at(H, 50, 60)[1], 6);
+  });
+});

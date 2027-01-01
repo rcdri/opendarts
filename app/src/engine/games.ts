@@ -86,7 +86,7 @@ const x01: Rules<PX> = {
     if (g.turnDone) return g.note || `${p.from - p.rem} scored`;
     if (!p.open) return 'Needs a double to start';
     const c = checkout(p.rem, k, g.opts.out as Out);
-    return c ? c.map(label).join('  ') : `${p.rem} left`;
+    return c ? c.map(label).join('  ') : k === 1 ? 'One dart left' : `${k} darts to throw`;
   },
   col(g, i) {
     const p = g.p[i], d = p.visits.reduce((a, v) => a + v.darts, 0), s = p.visits.reduce((a, v) => a + v.scored, 0);
