@@ -113,15 +113,16 @@ def test_alignment_fixes_a_wrong_start(tex, seed):
 class Reader(torch.nn.Module):
     """A pretend number reader: knows the answers for some sectors, can't read the rest."""
 
-    def __init__(self, turn, readable):
+    def __init__(self, turn, readable, lies=None):
         super().__init__()
-        self.turn, self.readable = turn, readable
+        self.turn, self.readable, self.lies = turn, readable, lies or {}
 
     def forward(self, x):
         o = torch.zeros(20, 21)
         o[:, 20] = 6  # "nothing there"
         for k in self.readable:
-            o[k, 20], o[k, board.SECTORS[(k + 2 * self.turn) % 20] - 1] = 0, 9
+            n = board.SECTORS[(k + 2 * self.turn) % 20]
+            o[k, 20], o[k, self.lies.get(n, n) - 1] = 0, 9
         return o
 
 
@@ -149,3 +150,18 @@ def test_a_confirmed_rotation_is_remembered():
     K, _, _ = p.orient(np.zeros((480, 480, 3), np.uint8), H, up=(np.sin(np.radians(72)), -np.cos(np.radians(72))), sure=True)
     d = board.apply_h(K, [[0, 100]])[0] - 240
     assert np.allclose(d / 100, (np.sin(np.radians(72)), -np.cos(np.radians(72))), atol=.01), side
+
+
+@pytest.mark.parametrize("turn", range(10))
+@pytest.mark.parametrize("lies", [
+    {14: 1},                                                          # the 4 fell off the 14, so there are two 1s
+    {n: 1 for n in range(10, 20)} | {20: 2},                          # every second digit fell off
+    {6: 9, 9: 6, 16: 19, 19: 16},                                     # read upside down
+])
+def test_numbers_that_lost_a_digit(turn, lies):
+    p = pipeline.Pipeline(nets.BoardNet(), nets.TipNet(), Reader(turn, range(20), lies))
+    H = np.array([[1., 0, 240], [0, -1, 240], [0, 0, 1]])
+    K, margin, read = p.orient(np.zeros((480, 480, 3), np.uint8), H)
+    a = np.linalg.inv(H) @ K
+    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 36) % 10 == turn
+    assert read and margin > 8

@@ -50,7 +50,7 @@ def _update(p):
 
 def align(flat, reach=(13, 7, 4, 3), debug=False):
     """flat: the flattened view (BGR, CROP x CROP). Returns G, which takes true board mm to believed board mm, and a quality dict."""
-    f = cv2.GaussianBlur(flat, (0, 0), .8).astype(np.float32)
+    f = flat.astype(np.float32)
     sig = np.stack([f.mean(2), f[..., 2] - f[..., 1]], -1)
     G, M = np.eye(3), MODEL
     for it, far in enumerate(reach):

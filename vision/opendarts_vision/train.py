@@ -57,11 +57,13 @@ def main():
     p.add_argument("--real-share", type=float, default=.35)
     p.add_argument("--init")
     p.add_argument("--minutes", type=float, default=30)
-    p.add_argument("--lr", type=float, default=2.5e-3)
+    p.add_argument("--lr", type=float, default=4e-3)
     p.add_argument("--batch", type=int, default=24)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--threads", type=int, default=3)
-    p.add_argument("--size", type=int, default=320)
+    p.add_argument("--size", type=int, default=192)
+    p.add_argument("--focus", type=float, default=.85, help="share of crops placed around a dart")
+    p.add_argument("--ramp", type=int, default=0, help="camera damage builds up over this many samples")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.manual_seed(0)
@@ -76,7 +78,7 @@ def main():
         items = synth + rl
         w = [(1 - a.real_share) / len(synth)] * len(synth) + [a.real_share / 2 / (n2 if d["src"] == "d2" else len(rl) - n2) for d in rl]
     N = 10 ** 9 // 8
-    ds = {"tip": lambda: data.TipData(items, N, a.size, weights=w), "board": lambda: data.BoardData(items, N), "number": lambda: data.NumberData(items, N)}[a.task]()
+    ds = {"tip": lambda: data.TipData(items, N, a.size, weights=w, focus=a.focus, ramp=a.ramp), "board": lambda: data.BoardData(items, N), "number": lambda: data.NumberData(items, N)}[a.task]()
     net = {"tip": TipNet, "board": BoardNet, "number": NumberNet}[a.task]()
     loss = {"tip": tip_loss, "board": board_loss, "number": number_loss}[a.task]
     if a.init:
@@ -102,7 +104,7 @@ def main():
         l, m = loss(net(x.to(memory_format=torch.channels_last)), b)
         opt.zero_grad()
         l.backward()
-        torch.nn.utils.clip_grad_norm_(net.parameters(), 5)
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 10)
         opt.step()
         k += 1
         e = min(.998, (1 + k) / (20 + k))

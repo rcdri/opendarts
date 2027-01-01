@@ -39,10 +39,12 @@ def load(d, thresh=.35):
     return Pipeline(m[0], m[1], m[2], thresh)
 
 
-def _init(d, thresh, given):
+def _init(d, thresh, given, blind):
     global _P, _G
     cv2.setNumThreads(1)
     _P, _G = load(d, thresh), given
+    if blind:
+        _P.number = None
 
 
 def angle(H):
@@ -102,6 +104,7 @@ def main():
     p.add_argument("--split", default="test")
     p.add_argument("--max", type=int, default=100000, help="photos per source")
     p.add_argument("--given-board", action="store_true", help="use the labelled board position, to test dart finding alone")
+    p.add_argument("--no-numbers", action="store_true", help="pretend no number on the board can be read")
     p.add_argument("--thresh", type=float, default=.35)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--out")
@@ -114,7 +117,7 @@ def main():
     for d in items:
         by.setdefault(d["src"], []).append(d)
     items = [d for v in by.values() for d in (v if len(v) <= a.max else [v[i] for i in np.linspace(0, len(v) - 1, a.max).astype(int)])]
-    with Pool(a.workers, _init, (a.models, a.thresh, a.given_board)) as pool:
+    with Pool(a.workers, _init, (a.models, a.thresh, a.given_board, a.no_numbers)) as pool:
         rs = list(pool.imap(one, items, chunksize=8))
     for s in by:
         table([r for r in rs if r["src"] == s], s)
