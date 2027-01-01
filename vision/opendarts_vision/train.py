@@ -16,7 +16,7 @@ from .nets import BoardNet, NumberNet, TipNet, tips_fine
 
 
 def tip_loss(out, b):
-    (t, f, d), (_, heat, keep, off, om, flow, fm, bm, bv, bw, has) = out, b
+    (t, d), (_, heat, keep, off, om, bm, bv, bw, has) = out, b
     t = tips_fine(t.float())
     p = torch.sigmoid(t[:, :1]).clamp(1e-5, 1 - 1e-5)
     pos = (heat == 1).float()
@@ -24,14 +24,13 @@ def tip_loss(out, b):
     n = pos.sum().clamp(min=1)
     l_heat = lp.sum() / n
     l_off = (F.smooth_l1_loss(t[:, 1:], off, reduction="none", beta=.1) * om).sum() / om.sum().clamp(min=1)
-    s = f[:, 2:].clamp(-5, 4)
-    l_flow = (((f[:, :2] - flow).abs().sum(1, keepdim=True) * torch.exp(-s) + 2 * s) * fm).sum() / fm.sum().clamp(min=1)
-    err = ((f[:, :2] - flow).abs() * fm).sum() / fm.sum().clamp(min=1) * 8
     has = has[:, None, None, None]
-    l_body = (F.binary_cross_entropy_with_logits(d[:, :1], bm, reduction="none") * has * (1 + 2 * bm)).mean() / has.mean().clamp(min=.05)
+    bp = torch.sigmoid(d[:, :1]).clamp(1e-5, 1 - 1e-5)
+    bl = -(bm * (1 - bp) ** 2 * bp.log() + .5 * (1 - bm) * bp ** 2 * (1 - bp).log()) * has
+    l_body = bl.sum() / (bm * has).sum().clamp(min=1)
     nd = bw.sum().clamp(min=1)
     l_vote = (F.smooth_l1_loss(d[:, 1:], bv, reduction="none", beta=.1) * bw).sum() / nd
-    return l_heat + 2 * l_off + .25 * l_flow + 2 * l_body + l_vote, dict(body=l_body.item(), vote=l_vote.item(), heat=l_heat.item(), off=l_off.item(), flowpx=err.item())
+    return l_heat + 2 * l_off + 2 * l_body + l_vote, dict(body=l_body.item(), vote=l_vote.item(), heat=l_heat.item(), off=l_off.item())
 
 
 def board_loss(o, b):

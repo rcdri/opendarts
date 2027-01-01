@@ -139,8 +139,9 @@ TEMPLATE = np.round(template() * 255).astype(np.uint8)
 
 
 class TipData(Dataset):
-    def __init__(self, items, n, size=320, train=True, weights=None, seed=0):
-        self.items, self.n, self.size, self.train, self.seed = items, n, size, train, seed
+    def __init__(self, items, n, size=320, train=True, weights=None, seed=0, focus=.85, ramp=0):
+        """focus: share of crops placed around a dart. ramp: camera damage builds up over this many samples."""
+        self.items, self.n, self.size, self.train, self.seed, self.focus, self.ramp = items, n, size, train, seed, focus, ramp
         self.p = None if weights is None else np.cumsum(weights) / np.sum(weights)
 
     def __len__(self):
@@ -152,32 +153,28 @@ class TipData(Dataset):
         im = read(it["file"])
         H, n = it["H"], self.size
         # the network sees the board through a slightly wrong alignment: crop pixel -> believed mm -> true mm -> photo
-        k = rng.choice([.3, 1.0, 2.2], p=[.35, .45, .2])
+        k = rng.choice([.05, .15, .4], p=[.4, .4, .2])
         S = symmetry(rng)
         P = S @ jitter_h(rng, k)
         ox, oy = rng.integers(0, CROP - n + 1, 2)
+        if len(it["tips"]) and rng.random() < self.focus:
+            q = apply_h(np.linalg.inv(P @ R480_INV), it["tips"][int(rng.integers(len(it["tips"])))][None])[0]
+            ox, oy = np.clip(q - rng.uniform(.15, .85, 2) * n, 0, CROP - n).astype(int)
         T = np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1.0]])
         to_mm = P @ R480_INV @ T
         C = np.linalg.inv(H @ to_mm)
         small = np.sqrt(abs(np.linalg.det((H @ to_mm)[:2, :2])))
         crop = cv2.warpPerspective(im, C, (n, n), flags=cv2.INTER_LINEAR if small < 1.6 else cv2.INTER_AREA, borderMode=cv2.BORDER_CONSTANT)
-        crop = camera_abuse(crop, rng, 1.0 if it["src"] == "synth" else .7)
+        crop = camera_abuse(crop, rng, (1.0 if it["src"] == "synth" else .7) * (min(1, .15 + .85 * i / self.ramp) if self.ramp else 1))
         px = apply_h(np.linalg.inv(to_mm), it["tips"]) if len(it["tips"]) else np.zeros((0, 2))
         heat, keep, off, om = tip_targets(px, it.get("vis", np.ones(len(px))), n)
-        # flow: where each stride 16 cell should sit in the ideal flattened view, in units of 16 px
-        g = n // 16
-        c = (np.stack(np.meshgrid(np.arange(g), np.arange(g)), -1).reshape(-1, 2) + .5) * 16
-        mm = apply_h(to_mm, c)
-        ideal = apply_h(np.linalg.inv(S @ R480_INV @ T), mm)
-        flow = ((ideal - c) / 16).reshape(g, g, 2).transpose(2, 0, 1).astype(np.float32)
-        fm = (np.hypot(mm[:, 0], mm[:, 1]) < 215).reshape(g, g).astype(np.float32)
         ids = cv2.imread(it["file"][:-3] + "png", cv2.IMREAD_UNCHANGED) if it["src"] == "synth" else None
         if ids is not None:
             bm, bv, bw = body_targets(ids, C, px, n)
         else:
             bm, bv, bw = np.zeros((n // 4, n // 4), np.float32), np.zeros((2, n // 4, n // 4), np.float32), np.zeros((n // 4, n // 4), np.float32)
         x = np.concatenate([crop[..., ::-1].transpose(2, 0, 1), TEMPLATE[:, oy:oy + n, ox:ox + n]])
-        return torch.from_numpy(x), heat[None], keep[None], off, om[None], flow, fm[None], bm[None], bv, bw[None], np.float32(ids is not None)
+        return torch.from_numpy(x), heat[None], keep[None], off, om[None], bm[None], bv, bw[None], np.float32(ids is not None)
 
 
 def letterbox(shape, n=256):
@@ -248,6 +245,15 @@ class NumberData(Dataset):
             x = cv2.warpPerspective(im, C, (32, 32), flags=cv2.INTER_AREA)
             q = apply_h(it["H"] @ number_patch(int(k)), [[16, 16]])[0]
             inside = 0 < q[0] < im.shape[1] and 0 < q[1] < im.shape[0]
+            if rng.random() < .22:  # worn off, painted over or never there: nothing to read
+                e = np.concatenate([x[:4], x[-4:]]).reshape(-1, 3)
+                blank = np.median(e, 0) + rng.normal(0, e.std(0).clip(1, 12) * .5, (32, 32, 3))
+                x = cv2.GaussianBlur(np.clip(blank, 0, 255).astype(np.uint8), (0, 0), rng.uniform(.4, 1.5))
+                inside = False
+            elif rng.random() < .25:  # scuffed but readable
+                for _ in range(int(rng.integers(1, 5))):
+                    a, b = rng.integers(0, 32, 2), rng.integers(0, 32, 2)
+                    cv2.line(x, a.tolist(), b.tolist(), rng.integers(0, 255, 3).tolist(), 1, cv2.LINE_AA)
             xs.append(camera_abuse(x, rng, .8)[..., ::-1].transpose(2, 0, 1))
             ys.append(SECTORS[k] - 1 if inside else 20)
         return torch.from_numpy(np.stack(xs).copy()), torch.tensor(ys)

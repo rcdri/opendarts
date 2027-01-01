@@ -1,13 +1,19 @@
 /** Photo to darts: find the board, flatten it, find the tips. Mirrors vision/opendarts_vision/pipeline.py. */
-import { CROP, type M3, type P2, RECT, RECT_INV, at, discHomography, fitEllipse, fitHomography, inv, mul, numberPatch, rot, sectorAt, template, unit } from './geom';
+import { type Alignment, align } from './align';
+import { CROP, type M3, type P2, RECT_INV, at, discHomography, fitEllipse, inv, median, mul, numberPatch, rot, sectorAt, template, unit } from './geom';
 import { type Flavour, type Kernels, Net, type Tensor, loadKernels } from './nn';
 
 export interface Models { board: ArrayBuffer; tip: ArrayBuffer; number: ArrayBuffer }
 export interface Frame { data: Uint8Array | Uint8ClampedArray; w: number; h: number }
 /** Board mm. `ax`, `ay` point along the board from the tip towards the flight (0, 0 when unknown). `hidden` tips were inferred from the dart's body. */
 export interface Tip { x: number; y: number; conf: number; ax: number; ay: number; hidden?: boolean }
-export interface Look { tips: Tip[]; H: M3; res: number; shift: number; blur: number }
-export interface Found { H: M3; margin: number }
+/** `agree` is the share of wires that were where they should be, and `moved` how far the board slipped, in mm. */
+export interface Look { tips: Tip[]; H: M3; agree: number; moved: number }
+/** `read` says whether the printed numbers had a say, or only the way the board hangs. */
+export interface Found { H: M3; margin: number; read: boolean }
+/** Direction of the 20 in the picture. `sure` when a person confirmed it. */
+export interface Up { x: number; y: number; sure: boolean }
+export const UP: Up = { x: 0, y: -1, sure: false };
 
 const sig = (x: number) => 1 / (1 + Math.exp(-x));
 const TH = Array.from({ length: 240 }, (_, i) => (i * 1.5 * Math.PI) / 180);
@@ -18,7 +24,8 @@ export class Detector {
   private f: Frame = { data: new Uint8Array(0), w: 0, h: 0 };
   private m: number;
   private th = 0;
-  private ideal = { key: '', t: new Float32Array(0) };
+  private flat = 0;
+  private ideal: Float32Array<ArrayBuffer> | null = null;
   thresh = 0.35;
 
   private constructor(private k: Kernels, readonly flavour: Flavour, private board: Net, private tip: Net, private number: Net) {
@@ -98,35 +105,30 @@ export class Detector {
     return unit(upright(H));
   }
 
-  /** One look at the flattened board. `roi` limits the work to part of it (flattened pixels, multiples of 32). */
-  look(H: M3, roi?: { x: number; y: number; w: number; h: number }): Look {
-    const r = roi ?? { x: 0, y: 0, w: CROP, h: CROP };
-    const toPhoto = mul(H, RECT_INV), m = mul(toPhoto, [1, 0, r.x, 0, 1, r.y, 0, 0, 1]);
-    const key = `${r.x},${r.y},${r.w},${r.h}`;
-    if (this.ideal.key !== key) this.ideal = { key, t: template(r.x, r.y, r.w, r.h) };
-    const [t, f, body] = this.tip.run(r.h, r.w, (p) => { this.warp(m, p, r.w, 1, r.h); new Float32Array(this.k.memory.buffer, p + 12 * r.w * r.h, 2 * r.w * r.h).set(this.ideal.t); });
-    // alignment
-    const a: P2[] = [], b: P2[] = [], w: number[] = [], fn = f.w * f.h;
-    let shift = 0, blur = 0, cnt = 0;
-    for (let y = 0; y < f.h; y++)
-      for (let x = 0; x < f.w; x++) {
-        const i = y * f.w + x, cx = (x + 0.5) * 16 + r.x, cy = (y + 0.5) * 16 + r.y;
-        if (Math.hypot(cx - 240, cy - 240) >= 225) continue;
-        const dx = f.data[i] * 16, dy = f.data[fn + i] * 16, s = Math.max(-4, Math.min(4, f.data[2 * fn + i]));
-        a.push([cx, cy]); b.push([cx + dx, cy + dy]); w.push(Math.exp(-2 * s));
-        shift += (Math.abs(dx) + Math.abs(dy)) / 2; blur += Math.exp(s); cnt++;
-      }
-    const fit = roi ? { H: [1, 0, 0, 0, 1, 0, 0, 0, 1] as M3, res: 0 } : fitHomography(a, b, w);
-    const toMm = mul(RECT_INV, fit.H);
-    const tips = decode(t, body, this.thresh).map((q): Tip => {
-      const p = at(toMm, q.x + r.x, q.y + r.y), e = at(toMm, q.x + r.x + q.ax * 20, q.y + r.y + q.ay * 20), n = Math.hypot(e[0] - p[0], e[1] - p[1]);
-      return { x: p[0], y: p[1], conf: q.conf, hidden: q.hidden, ax: n > 1e-6 ? (e[0] - p[0]) / n : 0, ay: n > 1e-6 ? (e[1] - p[1]) / n : 0 };
+  /** One look at the board: tips in board mm, and its position with any small slip corrected. */
+  look(H: M3): Look {
+    const n = CROP;
+    this.ideal ??= template();
+    let q: Alignment | null = null;
+    const [t, body] = this.tip.run(n, n, (p) => {
+      this.warp(mul(H, RECT_INV), p, n, 1);
+      q = align(new Float32Array(this.k.memory.buffer, p, 3 * n * n), [4, 3]);
+      new Float32Array(this.k.memory.buffer, p + 12 * n * n, 2 * n * n).set(this.ideal!);
     });
-    return { tips, H: unit(mul(mul(mul(H, RECT_INV), inv(fit.H)), RECT)), res: fit.res, shift: shift / cnt, blur: blur / cnt };
+    const { G, agree } = q!, ok = agree >= 0.25; // too much is covered to measure a slip, so trust what we had
+    const toMm = ok ? mul(inv(G), RECT_INV) : RECT_INV;
+    const tips = decode(t, body, this.thresh).map((d): Tip => {
+      const p = at(toMm, d.x, d.y), e = at(toMm, d.x + d.ax * 20, d.y + d.ay * 20), w = Math.hypot(e[0] - p[0], e[1] - p[1]);
+      return { x: p[0], y: p[1], conf: d.conf, hidden: d.hidden, ax: w > 1e-6 ? (e[0] - p[0]) / w : 0, ay: w > 1e-6 ? (e[1] - p[1]) / w : 0 };
+    });
+    return { tips, H: ok ? unit(mul(H, G)) : H, agree, moved: ok ? Math.hypot(G[2], G[5]) : 0 };
   }
 
-  /** Vote on which of the ten colour-compatible rotations agrees with the printed numbers. */
-  orient(H: M3): Found {
+  /**
+   * Where is the 20? The colours leave ten options. Two clues decide: the printed numbers, as far as they can be read, and how
+   * boards hang, with the 20 at the top. Missing or ruined numbers add nothing, so the second clue takes over.
+   */
+  orient(H: M3, up: Up = UP): Found {
     const lp: Float32Array[] = [];
     for (let k = 0; k < 20; k++) {
       const [t] = this.number.run(32, 32, (p) => this.warp(mul(H, numberPatch(k)), p, 32, 2));
@@ -136,21 +138,45 @@ export class Detector {
       for (const v of t.data) z += Math.exp(v - mx);
       lp.push(t.data.map((v) => Math.max(-4, v - mx - Math.log(z))));
     }
-    const votes = Array.from({ length: 10 }, (_, r) => lp.reduce((a, l, k) => a + l[sectorAt(k + 2 * r) - 1], 0));
-    const r = votes.indexOf(Math.max(...votes)), s = [...votes].sort((a, b) => b - a);
-    return { H: unit(mul(H, rot((-36 * r * Math.PI) / 180))), margin: s[0] - s[1] };
+    return choose(H, Array.from({ length: 10 }, (_, r) => lp.reduce((a, l, k) => a + l[sectorAt(k + 2 * r) - 1], 0)), up);
+  }
+
+  /** From roughly right to exact. Tries a few starting points when the first does not settle. */
+  refine(H: M3): { H: M3; agree: number } {
+    let best = { H, agree: -1 };
+    for (const [turn, size] of [[0, 1], [0, 0.94], [0, 1.06], [0.1, 1], [-0.1, 1]]) {
+      let K = mul(mul(H, rot(turn)), [size, 0, 0, 0, size, 0, 0, 0, 1]), agree = 0;
+      for (const reach of [[13, 7, 4, 3], [5, 3]]) { const q = align(this.flatten(K), reach); K = mul(K, q.G); agree = q.agree; }
+      if (agree > best.agree) best = { H: unit(K), agree };
+      if (agree > 0.55) break;
+    }
+    return best;
+  }
+
+  private flatten(H: M3): Float32Array {
+    this.flat ||= this.k.alloc(3 * 4 * CROP * CROP);
+    this.warp(mul(H, RECT_INV), this.flat, CROP, 1);
+    return new Float32Array(this.k.memory.buffer, this.flat, 3 * CROP * CROP);
   }
 
   /** Everything needed to start scoring from this camera position. */
-  locate(): Found | null {
-    let H = this.findBoard();
+  locate(up?: Up): Found | null {
+    const H = this.findBoard();
     if (!H) return null;
-    let q: Look | null = null;
-    for (let i = 0; i < 2; i++) { q = this.look(H); H = q.H; }
-    if (q!.res > 4 || q!.shift > 12) return null;
-    const o = this.orient(H);
-    return o.margin > 4 ? o : { H, margin: 0 };
+    const q = this.refine(H);
+    return q.agree < 0.2 ? null : this.orient(q.H, up);
   }
+}
+
+/** Picks one of the ten rotations from the votes of the printed numbers and the direction the 20 should be in. */
+export function choose(H: M3, votes: number[], up: Up = UP): Found {
+  const v = votes.map((q, r) => {
+    const K = mul(H, rot((-36 * r * Math.PI) / 180)), c = at(K, 0, 0), t = at(K, 0, 100), dx = t[0] - c[0], dy = t[1] - c[1];
+    const a = (Math.acos(Math.max(-1, Math.min(1, (dx * up.x + dy * up.y) / Math.hypot(dx, dy)))) * 180) / Math.PI;
+    return q - Math.min(up.sure ? 40 : 12, 0.5 * (a / (up.sure ? 6 : 10)) ** 2);
+  });
+  const r = v.indexOf(Math.max(...v)), s = [...v].sort((a, b) => b - a);
+  return { H: unit(mul(H, rot((-36 * r * Math.PI) / 180))), margin: s[0] - s[1], read: votes[r] - median(votes) > 8 };
 }
 
 const LOW = 0.08;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { label } from '../src/engine/board';
-import type { Look, Tip } from '../src/vision/detect';
+import { type Look, type Tip, type Up, choose } from '../src/vision/detect';
 import { combine, fuse } from '../src/vision/fuse';
-import { type M3, at, discHomography, fitEllipse, fitHomography, fromFour, inv, mul, rot, template, unit } from '../src/vision/geom';
+import { type M3, at, discHomography, fitEllipse, fromFour, inv, mul, rot, template, unit } from '../src/vision/geom';
 import { type Event, Tracker, wireGap } from '../src/vision/tracker';
 
 const I: M3 = [1, 0, 240, 0, -1, 240, 0, 0, 1];
@@ -13,13 +13,13 @@ class Fake {
   tips: Tip[] = [];
   noise = 0;
   seed = 1;
-  blur = 0.1;
-  shift = 0;
+  agree = 0.9;
   looks = 0;
   setFrame() {}
   thumb(w: number, h: number) { const a = new Uint8Array(w * h).fill(90); if (this.noise) for (let i = 0; i < a.length; i++) a[i] += ((i * 7919 + this.seed++ * 104729) % 61) * this.noise; return a; }
-  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, res: 0.3, shift: this.shift, blur: this.blur }; }
-  locate() { return { H: I, margin: 9 }; }
+  look(H: M3): Look { this.looks++; return { tips: this.tips.map((t) => ({ ...t })), H, agree: this.agree, moved: 0 }; }
+  ups: (Up | undefined)[] = [];
+  locate(up?: Up) { this.ups.push(up); return { H: I, margin: 9 }; }
 }
 const rig = () => {
   const cam = new Fake(), tr = new Tracker(cam), log: Event[] = [];
@@ -80,10 +80,17 @@ describe('tracker', () => {
   });
   it('finds the board again after the phone is knocked', () => {
     const { cam, tr, log, run, wave } = rig();
-    wave(); cam.blur = 2; run(6); cam.blur = 0.1; run(4);
+    wave(); cam.agree = 0.1; run(6); cam.agree = 0.9; run(4);
     cam.tips = [tip(0, 102)]; wave(); run();
     expect(tr.H).not.toBeNull();
     expect(names(log)).toContain('T20');
+  });
+  it('keeps a rotation the player confirmed when it has to look again', () => {
+    const { cam, tr, run } = rig();
+    tr.lock(mul(I, rot(Math.PI / 2)), true);
+    cam.agree = 0.1; run(14);
+    expect(cam.ups[1]).toMatchObject({ sure: true });
+    expect(cam.ups[1]!.x).toBeCloseTo(1);
   });
   it('barely works when nothing changes, to save battery', () => {
     const { cam, run } = rig();
@@ -113,12 +120,6 @@ describe('geometry', () => {
     const K = mul(inv(discHomography(e.c, e.m, at(H, 0, 0))), H);
     for (const [x, y] of [[100, 0], [0, 100], [-70, 70]]) expect(Math.hypot(...at(K, x, y))).toBeCloseTo(Math.hypot(x, y), 1);
   });
-  it('shrugs off outliers', () => {
-    const G: M3 = [1.02, 0.01, 3, -0.01, 0.99, -2, 1e-5, 2e-5, 1], a = Array.from({ length: 400 }, (_, i) => [(i % 20) * 24, Math.floor(i / 20) * 24] as [number, number]);
-    const b = a.map((p, i) => (i % 17 ? at(G, ...p) : ([p[0] + 60, p[1] - 40] as [number, number])));
-    const { H: F } = fitHomography(a, b, a.map(() => 1));
-    expect(at(F, 100, 300)[0]).toBeCloseTo(at(G, 100, 300)[0], 0);
-  });
   it('draws the same reference board as Python', () => {
     const t = template(), v = (c: number, x: number, y: number) => t[c * 480 * 480 + y * 480 + x];
     expect(v(0, 240, 150)).toBeCloseTo(1, 1);           // sector 20 is dark
@@ -132,4 +133,12 @@ describe('geometry', () => {
     const s: [number, number][] = [[0, 170], [170, 0], [0, -170], [-170, 0]], F = fromFour(s, s.map((p) => at(H, ...p)));
     expect(at(F, 50, 60)[1]).toBeCloseTo(at(H, 50, 60)[1], 6);
   });
+});
+
+describe('which way up', () => {
+  const none = Array(10).fill(0), votes = (r: number, n: number) => none.map((_, i) => (i === r ? 4 * n : 0)), turned = (H: M3) => Math.round((Math.atan2(H[1], H[0]) * -180) / Math.PI / 36 + 20) % 10;
+  it('takes the top as 20 when the numbers are gone', () => { const q = choose(mul(I, rot(0.2)), none); expect(turned(q.H)).toBe(0); expect(q.read).toBe(false); });
+  it('believes clear numbers over the way it hangs', () => { const q = choose(I, votes(5, 15)); expect(turned(q.H)).toBe(5); expect(q.read).toBe(true); });
+  it('does not turn the board for one lone reading', () => expect(turned(choose(I, votes(1, 1)).H)).toBe(0));
+  it('needs only a few good ones for a crooked board', () => expect(turned(choose(I, votes(1, 4)).H)).toBe(1));
 });

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from opendarts_vision import board, data, export, nets, pipeline, sim
+from opendarts_vision import align, board, data, export, nets, pipeline, sim
 from opendarts_vision.textures import make_texture
 
 
@@ -94,3 +94,58 @@ def test_alignment_reference_matches_the_picture(tex):
     assert light[(t[0] > .99) & (t[1] < .01)].mean() < .6 * light[(t[0] < .01) & (t[1] < .01)].mean()
     assert colour[t[1] > .99].mean() > 1.5 * colour[t[1] < .01].mean()
     assert np.allclose(t[:, :, 1:], t[:, :, :0:-1], atol=.02)  # mirroring changes nothing
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_alignment_fixes_a_wrong_start(tex, seed):
+    import cv2
+    im, lab = sim.render(seed + 130, tex, hand_prob=0, max_tilt=55, darts=3)
+    J = data.jitter_h(np.random.default_rng(seed), 1.0)
+    K = lab["H"] @ J
+    for reach in ((13, 7, 4, 3), (5, 3)):
+        G, q = align.align(pipeline.Pipeline.flatten(im[..., ::-1].copy(), K), reach)
+        K = K @ G
+    a = np.radians(np.arange(0, 360, 30))
+    p = 165 * np.stack([np.sin(a), np.cos(a)], 1)
+    assert np.hypot(*(board.apply_h(np.linalg.inv(K) @ lab["H"], p) - p).T).max() < 3
+
+
+class Reader(torch.nn.Module):
+    """A pretend number reader: knows the answers for some sectors, can't read the rest."""
+
+    def __init__(self, turn, readable):
+        super().__init__()
+        self.turn, self.readable = turn, readable
+
+    def forward(self, x):
+        o = torch.zeros(20, 21)
+        o[:, 20] = 6  # "nothing there"
+        for k in self.readable:
+            o[k, 20], o[k, board.SECTORS[(k + 2 * self.turn) % 20] - 1] = 0, 9
+        return o
+
+
+@pytest.mark.parametrize("turn,readable,tilt,want", [
+    (0, [], 0, 0),            # no numbers at all: the board hangs upright
+    (0, [], 12, 0),           # no numbers, phone not quite level
+    (5, [], 0, 0),            # nothing readable, so the reader's view cannot matter
+    (5, range(20), 0, 5),     # clear numbers beat "upright": the phone is upside down
+    (1, [2, 7, 11, 16], 0, 1),  # four readable numbers are enough for a crooked board
+    (1, [2], 0, 0),           # one lone reading is not
+])
+def test_orientation_with_missing_numbers(turn, readable, tilt, want):
+    p = pipeline.Pipeline(nets.BoardNet(), nets.TipNet(), Reader(turn, readable))
+    H = np.array([[1., 0, 240], [0, -1, 240], [0, 0, 1]]) @ pipeline.rot(np.radians(tilt))
+    K, _, read = p.orient(np.zeros((480, 480, 3), np.uint8), H)
+    a = np.linalg.inv(H) @ K
+    assert round(np.degrees(np.arctan2(a[1, 0], a[0, 0])) / 36) % 10 == want
+    assert read == (len(readable) > 2)
+
+
+def test_a_confirmed_rotation_is_remembered():
+    p = pipeline.Pipeline(nets.BoardNet(), nets.TipNet(), Reader(0, []))
+    H = np.array([[1., 0, 240], [0, -1, 240], [0, 0, 1]])
+    side = pipeline.rot(np.radians(72))
+    K, _, _ = p.orient(np.zeros((480, 480, 3), np.uint8), H, up=(np.sin(np.radians(72)), -np.cos(np.radians(72))), sure=True)
+    d = board.apply_h(K, [[0, 100]])[0] - 240
+    assert np.allclose(d / 100, (np.sin(np.radians(72)), -np.cos(np.radians(72))), atol=.01), side

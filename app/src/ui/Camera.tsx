@@ -51,7 +51,7 @@ function Live() {
     <>
       <div class="view" ref={box} style={{ aspectRatio: `${size[0]} / ${size[1]}` }}>{cam.still.value && <img src={cam.still.value} alt="Rendered board" />}{H && <Overlay H={H} size={size} edit={edit} tips={cam.darts.value} />}</div>
       <p class="status" role="status">
-        {!H ? 'Looking for the board. Get the whole board in the picture.' : small ? 'Board found, but it is small in the picture. Move closer for better accuracy.' : flat && flat < 0.35 ? 'Board found. This is a very steep angle, so darts can hide each other.' : 'Board found. Check that the 20 sits on the 20.'}
+        {!H ? 'Looking for the board. Get the whole board in the picture.' : small ? 'Board found, but it is small in the picture. Move closer for better accuracy.' : flat && flat < 0.35 ? 'Board found. This is a very steep angle, so darts can hide each other.' : !cam.read.value ? 'Board found, but I can\'t read its numbers, so I took the top as 20. Turn it below if that is wrong.' : 'Board found. Check that the 20 sits on the 20.'}
       </p>
       {H && <div class="row">
         <button onClick={() => turnBy(-1)}><Icon n="turn" />Turn left</button>
@@ -85,7 +85,7 @@ export function Camera() {
         {(cam.error.value || err) && <p class="bad" role="alert">{cam.error.value || err}</p>}
         {shot && <>
           <div class="view" style={{ aspectRatio: `${shot.w} / ${shot.h}` }}><img src={shot.src} alt="Your photo" />{shot.H && <Overlay H={shot.H} size={[shot.w, shot.h]} darts={shot.darts} />}</div>
-          <p class="status" role="status" data-darts={shot.darts.map(label).join(' ')}>{!shot.H ? 'No board found in this photo.' : `${shot.darts.length ? shot.darts.map(label).join(', ') + `. Total ${shot.darts.reduce((a, d) => a + points(d), 0)}.` : 'Board found, no darts on it.'}${shot.sure ? '' : ' The numbers were hard to read, so check the 20 is right.'} Took ${Math.round(shot.ms)} ms.`}</p>
+          <p class="status" role="status" data-darts={shot.darts.map(label).join(' ')}>{!shot.H ? 'No board found in this photo.' : `${shot.darts.length ? shot.darts.map(label).join(', ') + `. Total ${shot.darts.reduce((a, d) => a + points(d), 0)}.` : 'Board found, no darts on it.'}${shot.sure ? '' : ' The numbers could not be read, so the top of the board was taken as 20.'} Took ${Math.round(shot.ms)} ms.`}</p>
         </>}
         <p class="dim">Pictures stay on this device. Nothing is uploaded.</p>
       </>}

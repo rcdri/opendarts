@@ -38,10 +38,11 @@ def up(x):
 
 
 class TipNet(nn.Module):
-    """Flattened board (RGB plus the two template pictures, 5 x H x W, 0..1) -> tips at stride 2 [score, dx, dy] and alignment at stride 16 [dx, dy, log b].
+    """Flattened board (RGB plus the two template pictures, 5 x H x W, 0..1) -> tips at stride 2 [score, dx, dy] and dart bodies at stride 4.
 
     The tip head packs four sub-cells into channels at stride 4 (4 scores, 4 dx, 4 dy), so darts a few mm apart stay separate.
-    A third output at stride 4 marks dart bodies, and every body cell points at its own tip: [score, dx, dy] in units of 32 px."""
+    The second output marks dart bodies, and every body cell points at its own tip: [score, dx, dy] in units of 32 px.
+    The template says where the wires are, so the network can tell them from darts."""
 
     def __init__(self, w=(12, 24, 40, 72, 96)):
         super().__init__()
@@ -55,13 +56,12 @@ class TipNet(nn.Module):
         self.l16, self.f16 = ConvBN(e, d), Sep(d)
         self.l8, self.f8 = ConvBN(d, c), Sep(c)
         self.u4, self.l4, self.f4 = ConvBN(c, 32), ConvBN(b, 32), nn.Sequential(Sep(32), Sep(32))
-        self.tip, self.flow = nn.Conv2d(32, 12, 1), nn.Conv2d(d, 3, 1)
+        self.tip = nn.Conv2d(32, 12, 1)
         self.body = nn.Conv2d(32, 3, 1)
         with torch.no_grad():
             self.body.bias[:1] = -3.0
             self.tip.bias[:4] = -5.0
             self.tip.bias[4:] = 0
-            self.flow.weight.mul_(0.1)
 
     def forward(self, x):
         x = self.stem(x * 2 - 1)
@@ -71,7 +71,7 @@ class TipNet(nn.Module):
         p16 = self.f16(p16 + up(self.l16(self.s32(p16))))
         p8 = self.f8(p8 + up(self.l8(p16)))
         p4 = self.f4(self.l4(p4) + up(self.u4(p8)))
-        return self.tip(p4), self.flow(p16), self.body(p4)
+        return self.tip(p4), self.body(p4)
 
 
 class BoardNet(nn.Module):

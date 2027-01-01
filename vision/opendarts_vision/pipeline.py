@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 import torch
 
+from .align import align
 from .board import CROP, SECTORS, apply_h, rect_matrix, score, template
 from .data import letterbox, number_patch
 from .nets import tips_fine
@@ -86,27 +87,6 @@ def colour_phase(im, H):
         x = np.where(ok[i], x - x[ok[i]].mean(), 0)
         s = s + (x * e).sum() / ok[i].sum()
     return np.angle(s) / 10, abs(s)
-
-
-def fit_homography(a, b, w):
-    """Weighted least squares homography a -> b with two rounds of outlier down-weighting."""
-    m, s = 240.0, 240.0
-    a, b = (a - m) / s, (b - m) / s
-    n = len(a)
-    X = np.zeros((2 * n, 8))
-    X[:n, 0:2], X[:n, 2], X[:n, 6:8] = a, 1, -a * b[:, :1]
-    X[n:, 3:5], X[n:, 5], X[n:, 6:8] = a, 1, -a * b[:, 1:]
-    y = np.concatenate([b[:, 0], b[:, 1]])
-    k = np.ones(n)
-    for _ in range(4):
-        ww = np.concatenate([w * k] * 2)[:, None]
-        h = np.linalg.solve((X * ww).T @ X + 1e-7 * np.eye(8), (X * ww).T @ y)
-        r = np.hypot(*(np.split(X @ h - y, 2))) * s
-        k = 1 / (1 + (r / 1.5) ** 2)
-    H = np.append(h, 1).reshape(3, 3)
-    N = np.array([[1 / s, 0, -m / s], [0, 1 / s, -m / s], [0, 0, 1]])
-    H = np.linalg.inv(N) @ H @ N
-    return H / H[2, 2], float(np.average(r, weights=w * k))
 
 
 def crossings(mask, valid):
@@ -215,49 +195,70 @@ class Pipeline:
                 self.axes[i] = u / max(1e-6, np.hypot(*u))
         return tips, conf
 
+    @staticmethod
+    def flatten(im, H):
+        return cv2.warpPerspective(im, R @ np.linalg.inv(H), (CROP, CROP), flags=cv2.INTER_LINEAR)
+
+    def refine(self, im, H):
+        """From roughly right to exact. Tries a few starting points when the first does not settle."""
+        best = None
+        for turn, size in ((0, 1), (0, .94), (0, 1.06), (.1, 1), (-.1, 1)):
+            K = H @ rot(turn) @ np.diag([size, size, 1])
+            for reach in ((13, 7, 4, 3), (5, 3)):
+                G, q = align(self.flatten(im, K), reach)
+                K = K @ G
+            if best is None or q["agree"] > best[1]["agree"]:
+                best = K / K[2, 2], q
+            if q["agree"] > .55:
+                break
+        return best
+
     @torch.no_grad()
     def look(self, im, H):
-        """One pass over the flattened view: tips in flattened pixels, and the alignment correction G."""
-        x = cv2.warpPerspective(im, R @ np.linalg.inv(H), (CROP, CROP), flags=cv2.INTER_LINEAR)
-        t, f, body = self.tip(torch.cat([self._t(x), TEMPLATE], 1))
-        t, f = tips_fine(t)[0].numpy(), f[0].numpy()
-        g = f.shape[1]
-        c = (np.stack(np.meshgrid(np.arange(g), np.arange(g)), -1).reshape(-1, 2) + .5) * 16
-        d = f[:2].reshape(2, -1).T * 16
-        w = np.exp(-np.clip(f[2].reshape(-1), -4, 4)) ** 2
-        w *= np.hypot(c[:, 0] - 240, c[:, 1] - 240) < 225
-        G, res = fit_homography(c, c + d, w)
-        tips, conf = self.decode(t, body[0].numpy())
-        return tips, conf, G, dict(res=res, shift=float(np.abs(d)[w > 0].mean()), conf=float(np.average(np.exp(np.clip(f[2].reshape(-1), -4, 4)), weights=w > 0)))
-
-    def refine(self, im, H, n=2):
-        for _ in range(n):
-            _, _, G, q = self.look(im, H)
-            H = H @ R_INV @ np.linalg.inv(G) @ R
-            H = H / H[2, 2]
-        return H, q
+        """Tips in board mm, how sure, and the board position with any small slip corrected."""
+        x = self.flatten(im, H)
+        G, q = align(x, (4, 3))
+        if q["agree"] < .25:  # too much is covered to measure a slip, so trust what we had
+            G = np.eye(3)
+        t, body = self.tip(torch.cat([self._t(x), TEMPLATE], 1))
+        tips, conf = self.decode(tips_fine(t)[0].numpy(), body[0].numpy())
+        mm = apply_h(np.linalg.inv(G) @ R_INV, tips) if len(tips) else np.zeros((0, 2))
+        K = H @ G
+        return mm, conf, K / K[2, 2], q
 
     @torch.no_grad()
-    def orient(self, im, H):
-        """Vote on which of the ten colour-compatible rotations matches the printed numbers."""
-        p = np.stack([cv2.warpPerspective(im, np.linalg.inv(H @ number_patch(k)), (32, 32), flags=cv2.INTER_LINEAR) for k in range(20)])
-        lp = torch.log_softmax(self.number(self._t(p)), 1).numpy()
-        lp = np.maximum(lp, -4)  # a single confident misread must not win the vote
-        v = np.array([sum(lp[k, SECTORS[(k + 2 * r) % 20] - 1] for k in range(20)) for r in range(10)])
+    def orient(self, im, H, up=(0, -1), sure=False):
+        """Where is the 20? The colours leave ten options. Two clues decide: the printed numbers, as far as they can be read, and
+        how boards hang, with the 20 at the top. Missing or ruined numbers simply add nothing, so the second clue takes over.
+        `up` is where the 20 was last time, and `sure` means a person confirmed it. Returns H, how clear the choice was, and
+        whether the numbers had a say."""
+        votes = np.zeros(10)
+        if self.number is not None:
+            p = np.stack([cv2.warpPerspective(im, np.linalg.inv(H @ number_patch(k)), (32, 32), flags=cv2.INTER_LINEAR) for k in range(20)])
+            lp = torch.log_softmax(self.number(self._t(p)), 1).numpy()
+            lp = np.maximum(lp, -4)  # a single confident misread must not win the vote
+            votes = np.array([sum(lp[k, SECTORS[(k + 2 * r) % 20] - 1] for k in range(20)) for r in range(10)])
+        prior = np.zeros(10)
+        for r in range(10):
+            c, t = apply_h(H @ rot(np.radians(-36 * r)), [[0, 0], [0, 100]])
+            d = (t - c) / np.hypot(*(t - c))
+            ang = np.degrees(np.arccos(np.clip(d @ np.asarray(up, float), -1, 1)))
+            prior[r] = -min(40 if sure else 12, .5 * (ang / (6 if sure else 10)) ** 2)
+        v = votes + prior
         r = int(v.argmax())
         s = np.sort(v)
-        return H @ rot(np.radians(-36 * r)), float(s[-1] - s[-2]), r
+        K = H @ rot(np.radians(-36 * r))
+        return K / K[2, 2], float(s[-1] - s[-2]), bool(votes[r] - np.median(votes) > 8)
 
     def __call__(self, im, H=None, orient=True):
         if H is None:
             H = self.find_board(im)
             if H is None:
                 return None
-            H, _ = self.refine(im, H, 2)
-            if orient and self.number is not None:
-                H2, margin, _ = self.orient(im, H)
-                if margin > 4:
-                    H = H2
-        tips, conf, G, q = self.look(im, H)
-        mm = apply_h(R_INV @ G, tips) if len(tips) else np.zeros((0, 2))
-        return dict(H=H @ R_INV @ np.linalg.inv(G) @ R, mm=mm, conf=conf, scores=[score(*m) for m in mm], q=q)
+            H, q = self.refine(im, H)
+            if q["agree"] < .2:
+                return None
+            if orient:
+                H, _, _ = self.orient(im, H)
+        mm, conf, H, q = self.look(im, H)
+        return dict(H=H, mm=mm, conf=conf, scores=[score(*m) for m in mm], q=q)

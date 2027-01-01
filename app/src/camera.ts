@@ -15,6 +15,8 @@ export const cam = {
   error: signal(''),
   status: signal<Status | 'off'>('off'),
   H: signal<M3 | null>(null),
+  /** False when the numbers on the board could not be read. */
+  read: signal(true),
   size: signal<[number, number]>([1280, 720]),
   darts: signal<Seen[]>([]),
   ms: signal(0),
@@ -55,6 +57,7 @@ function step(m: Extract<FromWorker, { t: 'step' }>) {
   waiting = false;
   cam.status.value = m.step.status;
   cam.H.value = m.H;
+  cam.read.value = m.read;
   cam.darts.value = m.darts;
   if (m.step.looked) { cam.ms.value = m.ms; cam.tips.value = m.step.tips; shareTips(m.step.tips); }
   for (const e of m.step.events) {
@@ -162,7 +165,7 @@ export function stopCamera() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cam.on.value) void (navigator as any).wakeLock?.request('screen').then((l: typeof lock) => (lock = l), () => {}); });
 
-export const relock = (H: M3 | null) => { cam.H.value = H; send({ t: 'lock', H }); };
+export const relock = (H: M3 | null) => { cam.H.value = H; send({ t: 'lock', H, sure: true }); };
 room.onTips = (tips) => send({ t: 'other', tips, at: 0 });
 
 export async function readPhoto(file: Blob) {

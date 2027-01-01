@@ -1,6 +1,6 @@
 /** Turns a stream of camera frames into "a dart landed here" and "the darts were taken out". */
 import { type Dart, R, SECTORS, hit } from '../engine/board';
-import type { Frame, Look, Tip } from './detect';
+import type { Frame, Look, Tip, Up } from './detect';
 import { type M3, at, inv } from './geom';
 
 /** The parts of Detector the tracker needs, so tests can stand in for it. */
@@ -8,7 +8,7 @@ export interface Eyes {
   setFrame(f: Frame): void;
   thumb(w: number, h: number): Uint8Array;
   look(H: M3): Look;
-  locate(): { H: M3; margin: number } | null;
+  locate(up?: Up): { H: M3; margin: number; read?: boolean } | null;
 }
 
 export interface Seen { id: number; x: number; y: number; conf: number; n: number; missed: number; told: boolean; hidden: boolean }
@@ -55,12 +55,22 @@ export class Tracker {
 
   constructor(private eyes: Eyes) {}
 
-  lock(H: M3) {
+  /** Where the 20 was last seen, so a knocked phone finds the same rotation again. */
+  private up: Up | undefined;
+  /** False when the numbers could not be read and only the way the board hangs says where the 20 is. */
+  read = true;
+
+  lock(H: M3, sure = false) {
     this.H = H;
+    const c = at(H, 0, 0), t = at(H, 0, 100), n = Math.hypot(t[0] - c[0], t[1] - c[1]);
+    this.up = { x: (t[0] - c[0]) / n, y: (t[1] - c[1]) / n, sure: sure || !!this.up?.sure };
     this.mask = null;
     this.dirty = true;
     this.bad = 0;
   }
+
+  /** Start over from nothing, including which way up the board is. */
+  forget() { this.H = null; this.up = undefined; this.reset(); }
 
   /** Forget all darts, for example after an undo or a manual "next". */
   reset(keepDarts = false) {
@@ -99,8 +109,9 @@ export class Tracker {
     const events: Event[] = [];
     const done = (status: Status, looked = false, tips: Tip[] = []): Step => ({ status, events, looked, tips });
     if (!this.H) {
-      const q = this.eyes.locate();
+      const q = this.eyes.locate(this.up);
       if (!q) return done('searching');
+      this.read = q.read ?? true;
       this.lock(q.H);
       events.push({ t: 'found' });
     }
@@ -118,17 +129,17 @@ export class Tracker {
     this.lastLook = now;
     this.dirty = false;
     const q = this.eyes.look(this.H!);
-    if (q.blur > 0.75 || q.res > 5 || q.shift > 14) {
+    if (q.agree < 0.25) {
       // the board is covered or the phone was knocked
       if (++this.bad >= 4) {
         this.bad = 0;
-        const again = this.eyes.locate();
+        const again = this.eyes.locate(this.up);
         if (again) { this.lock(again.H); this.dirty = true; } else { this.H = null; events.push({ t: 'lost' }); }
       }
       return done(status(), true);
     }
     this.bad = 0;
-    if (q.shift > 1.2) { this.H = q.H; this.mask = null; }
+    if (q.moved > 0.6) { this.H = q.H; this.mask = null; }
     const tips = this.merge ? this.merge(q.tips) : q.tips;
     this.take(tips, events);
     return done(status(), true, tips);

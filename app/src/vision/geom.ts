@@ -118,38 +118,6 @@ export function discHomography(c: P2, m: [number, number, number], bull: P2, rad
   return unit(mul(mul(mul(mul(Wi, Bt), T), B), [1 / radius, 0, 0, 0, -1 / radius, 0, 0, 0, 1]));
 }
 
-/** Weighted homography a -> b with outliers turned down. Coordinates are flattened-view pixels. */
-export function fitHomography(a: P2[], b: P2[], w: number[]): { H: M3; res: number } {
-  const s = 240, n = a.length;
-  let k: number[] = Array(n).fill(1), h: number[] = [], r: number[] = [];
-  for (let it = 0; it < 4; it++) {
-    const A = zeros(8), y = Array(8).fill(0) as number[];
-    const R = Array(8).fill(0) as number[];
-    for (let i = 0; i < n; i++) {
-      const q = (w[i] * k[i]) ** 2;
-      if (q < 1e-14) continue;
-      const ax = (a[i][0] - s) / s, ay = (a[i][1] - s) / s;
-      for (let e = 0; e < 2; e++) {
-        const t = (b[i][e] - s) / s;
-        R.fill(0);
-        R[e * 3] = ax; R[e * 3 + 1] = ay; R[e * 3 + 2] = 1; R[6] = -ax * t; R[7] = -ay * t;
-        for (let j = 0; j < 8; j++) { if (!R[j]) continue; y[j] += R[j] * t * q; for (let l = 0; l < 8; l++) A[j][l] += R[j] * R[l] * q; }
-      }
-    }
-    for (let j = 0; j < 8; j++) A[j][j] += 1e-7;
-    h = solve(A, y);
-    r = a.map((p, i) => {
-      const ax = (p[0] - s) / s, ay = (p[1] - s) / s, tx = (b[i][0] - s) / s, ty = (b[i][1] - s) / s;
-      return s * Math.hypot(h[0] * ax + h[1] * ay + h[2] - tx * (h[6] * ax + h[7] * ay + 1), h[3] * ax + h[4] * ay + h[5] - ty * (h[6] * ax + h[7] * ay + 1));
-    });
-    k = r.map((q) => 1 / (1 + (q / 1.5) ** 2));
-  }
-  const N: M3 = [1 / s, 0, -1, 0, 1 / s, -1, 0, 0, 1], Ni: M3 = [s, 0, s, 0, s, s, 0, 0, 1];
-  let sw = 0, sr = 0;
-  r.forEach((q, i) => { const z = w[i] * k[i]; sw += z; sr += z * q; });
-  return { H: unit(mul(mul(Ni, [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1]), N)), res: sr / sw };
-}
-
 /** Exact homography from four points. Used when the player lines the board up by hand. */
 export function fromFour(src: P2[], dst: P2[]): M3 {
   const A = zeros(8), b = Array(8).fill(0) as number[];

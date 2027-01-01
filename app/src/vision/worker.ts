@@ -8,13 +8,13 @@ export type ToWorker =
   | { t: 'init'; base: string }
   | { t: 'frame'; buf: ArrayBuffer; w: number; h: number; now: number }
   | { t: 'photo'; buf: ArrayBuffer; w: number; h: number }
-  | { t: 'lock'; H: M3 | null }
+  | { t: 'lock'; H: M3 | null; sure?: boolean }
   | { t: 'room'; n: number; fresh?: boolean; keep?: boolean }
   | { t: 'other'; tips: Tip[]; at: number };
 export type FromWorker =
   | { t: 'ready'; flavour: string }
   | { t: 'error'; message: string }
-  | { t: 'step'; step: Step; H: M3 | null; darts: Seen[]; ms: number; buf: ArrayBuffer }
+  | { t: 'step'; step: Step; H: M3 | null; read: boolean; darts: Seen[]; ms: number; buf: ArrayBuffer }
   | { t: 'photo'; H: M3 | null; tips: Tip[]; sure: boolean; ms: number };
 
 const post = (m: FromWorker, tr: Transferable[] = []) => (self as unknown as Worker).postMessage(m, tr);
@@ -36,13 +36,13 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     if (!det || !tr) return;
     if (m.t === 'frame') {
       const t0 = performance.now(), f: Frame = { data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h }, step = tr.push(f, m.now);
-      post({ t: 'step', step, H: tr.H, darts: tr.darts, ms: performance.now() - t0, buf: m.buf }, [m.buf]);
+      post({ t: 'step', step, H: tr.H, read: tr.read, darts: tr.darts, ms: performance.now() - t0, buf: m.buf }, [m.buf]);
     } else if (m.t === 'photo') {
       const t0 = performance.now();
       det.setFrame({ data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h });
       const q = det.locate(), l = q && det.look(q.H);
-      post({ t: 'photo', H: l?.H ?? null, tips: l?.tips ?? [], sure: !!q && q.margin > 0, ms: performance.now() - t0 });
-    } else if (m.t === 'lock') { if (m.H) tr.lock(m.H); else { tr.H = null; tr.reset(); } }
+      post({ t: 'photo', H: l?.H ?? null, tips: l?.tips ?? [], sure: !!q && q.read, ms: performance.now() - t0 });
+    } else if (m.t === 'lock') { if (m.H) { tr.lock(m.H, m.sure); tr.read = true; } else tr.forget(); }
     else if (m.t === 'room') { tr.room = m.n; if (m.fresh) tr.reset(m.keep); }
     else if (m.t === 'other') other = { tips: m.tips, at: Date.now() };
   } catch (x) {
