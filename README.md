@@ -6,7 +6,7 @@ Free, open source darts scoring with your phone's camera. Point the phone at the
 
 **iPhone, laptop, TV:** use the web version, which has the same games and the same scoring. See [Run it yourself](#run-it-yourself).
 
-- **Scores by camera.** Old and cheap phones included, any steel tip board with a standard face, from almost any angle. Nothing is uploaded: the pictures never leave the phone.
+- **Scores by camera.** Old and cheap phones included, any steel tip board with a standard face, from the front or from the side. Nothing is uploaded: the pictures never leave the phone.
 - **22 games.** X01 with legs and sets, five kinds of cricket, Killer, Shanghai, Bob's 27, Halve-It, Golf, checkout drills and more.
 - **Bots for every game**, from first timer to world champion.
 - **Readable from the line.** The score fills the top of the screen in the colour of whoever is throwing.
@@ -16,7 +16,23 @@ Free, open source darts scoring with your phone's camera. Point the phone at the
 
 No board handy? Press "Watch it score" on the home screen. It plays rendered pictures through the real scoring code.
 
-<!-- accuracy -->
+## How accurate is it?
+
+Good enough to play with, not perfect. Expect to fix a dart now and then. All of this was measured on pictures the networks never trained on, and a picture only counts as right when the total is exactly right.
+
+| What it was given | Exactly right |
+|---|---|
+| DeepDarts test photos, straight in front (1,999 photos) | 93 % |
+| DeepDarts test photos, a second setup with other angles (149 photos) | 81 % |
+| Real turns filmed by a phone, scored dart by dart as in a game (133 turns) | 77 % of turns, 87 % of darts |
+| The same phone photos, each read on its own (399 photos) | 68 % |
+| Rendered boards seen from 50 to 80 degrees to the side (338 pictures) | 48 % |
+| Rendered tight groups, where most darts touch or hide each other (400 pictures) | 16 %, and 52 % of darts |
+
+What that means for you: put the phone as close to straight in front as you can, and spread your darts. A steep angle and a tight group are what it gets wrong most. A second phone on the other side helps with both.
+
+The rules for live play were tuned on the same phone turns they are measured on, so a new setup may do a little worse.
+
 
 ## Setting up the phone
 
