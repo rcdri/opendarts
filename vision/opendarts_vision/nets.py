@@ -127,6 +127,23 @@ def fuse(model):
     return model
 
 
+def to_bytes(w):
+    """Weights as whole numbers from -127 to 127, with one scale per output channel. This is what the app stores."""
+    sc = w.abs().flatten(1).max(1).values.clamp(min=1e-8) / 127
+    return (w / sc[:, None, None, None]).round().clamp(-127, 127).to(torch.int8), sc
+
+
+def packed(model):
+    """The same network with its weights rounded the way the app stores them, so that measurements describe the app."""
+    model = fuse(model)
+    with torch.no_grad():
+        for m in model.modules():
+            if isinstance(m, nn.Conv2d):
+                q, sc = to_bytes(m.weight)
+                m.weight.copy_(q * sc[:, None, None, None])
+    return model
+
+
 def count(model, shape):
     macs = [0]
     hs = [m.register_forward_hook(lambda m, i, o: macs.__setitem__(0, macs[0] + o.shape[2] * o.shape[3] * m.weight.numel())) for m in model.modules() if isinstance(m, nn.Conv2d)]

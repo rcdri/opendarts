@@ -1,11 +1,17 @@
 // Neural network kernels for opendarts. Planar float tensors (channel, row, column), no libc.
-// Built three times: relaxed SIMD (fused multiply-add), SIMD, and plain scalar for old phones.
-// Clang's vector types compile to scalar code when SIMD is off, so there is only one source.
+// The phone app builds it with the Android NDK. The web version builds it three times: relaxed SIMD (fused multiply-add),
+// SIMD, and plain scalar. Clang's vector types turn into whatever the processor has, so there is only one source.
 typedef unsigned char u8;
 typedef unsigned long usize;
 typedef float v4 __attribute__((vector_size(16), aligned(4)));
 typedef float f4 __attribute__((vector_size(16)));
+#ifdef __wasm__
 #define EXPORT(n) __attribute__((export_name(#n)))
+#define PACK static float packbuf[8 * 512 + 16]  // the web version has one thread and very little stack
+#else
+#define EXPORT(n)
+#define PACK float packbuf[8 * 512 + 16]
+#endif
 #define EVEN(a, b) __builtin_shufflevector(a, b, 0, 2, 4, 6)
 
 #ifdef __wasm_relaxed_simd__
@@ -21,12 +27,15 @@ static inline f4 sp(float x) { return (f4){x, x, x, x}; }
 static inline f4 pos(f4 v) {
 #ifdef __wasm_simd128__
   return (f4)__builtin_wasm_max_f32x4(v, sp(0));
-#else
-  for (int i = 0; i < 4; i++) v[i] = v[i] > 0 ? v[i] : 0;
+#elif defined __wasm__
+  for (int i = 0; i < 4; i++) v[i] = v[i] > 0 ? v[i] : 0;  // there is no maths library to call
   return v;
+#else
+  return __builtin_elementwise_max(v, sp(0));
 #endif
 }
 
+#ifdef __wasm__
 extern u8 __heap_base;
 static usize top = 0;
 
@@ -40,6 +49,7 @@ EXPORT(alloc) void* alloc(usize n) {
 }
 EXPORT(mark) usize mark(void) { return top; }
 EXPORT(release) void release(usize p) { top = p; }
+#endif
 
 // out[o][0..n] = sum_i w[o][i] * pack[i][0..8]. `k` inputs, 8 pixels at a time.
 static void tile(const float* pack, int k, const float* w, const float* bias, int co, float* out, usize plane, int n, int relu) {
@@ -76,9 +86,8 @@ static void tile(const float* pack, int k, const float* w, const float* bias, in
   }
 }
 
-static float packbuf[8 * 512 + 16];
-
 EXPORT(conv1) void conv1(const float* in, float* out, int ci, int co, int n, const float* w, const float* b, int relu) {
+  PACK;
   for (int x = 0; x < n; x += 8) {
     int m = n - x < 8 ? n - x : 8;
     const float* s = in + x;
@@ -93,6 +102,7 @@ EXPORT(conv1) void conv1(const float* in, float* out, int ci, int co, int n, con
 EXPORT(conv3s2) void conv3s2(const float* in, float* out, int ci, int co, int h, int w, const float* wt, const float* b, int relu) {
   int oh = (h + 1) / 2, ow = (w + 1) / 2;
   usize plane = (usize)h * w;
+  PACK;
   for (int y = 0; y < oh; y++)
     for (int x = 0; x < ow; x += 8) {
       int m = ow - x < 8 ? ow - x : 8;

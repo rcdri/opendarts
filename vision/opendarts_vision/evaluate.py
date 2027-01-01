@@ -8,6 +8,8 @@ Empty boards are counted separately.
 """
 import argparse
 import json
+import os
+import zlib
 from multiprocessing import Pool
 
 import cv2
@@ -19,19 +21,17 @@ from .board import apply_h, score
 _P = None
 
 
-def load(d, thresh=.35):
-    import os
-
+def load(d, thresh=.35, pack=True):
     import torch
 
-    from .nets import BoardNet, NumberNet, TipNet, read_net
+    from .nets import BoardNet, NumberNet, TipNet, packed, read_net
     from .pipeline import Pipeline
     torch.set_num_threads(1)
     m = []
     for n, c in (("board", BoardNet), ("tip", TipNet), ("number", NumberNet)):
         net, f = c(), f"{d}/{n}/last.pt"
         if os.path.exists(f):
-            net = read_net(c, f)
+            net = packed(read_net(c, f)) if pack else read_net(c, f)
         elif n == "number":
             net = None
         elif n == "board":
@@ -83,6 +83,7 @@ def one(it):
     r["total"] = r["got"] == r["want"]
     r["exact"] = len(mm) == len(truth) and all(x["same"] for x in r["darts"])
     r["conf"] = [float(c) for c in out["conf"]]
+    r["tips"] = [dict(at=[float(v) for v in mm[i]], conf=float(out["conf"][i]), real=i in used) for i in range(len(mm))]
     return r
 
 
@@ -105,6 +106,7 @@ def main():
     p.add_argument("--cache")
     p.add_argument("--synth", action="append", default=[])
     p.add_argument("--split", default="test")
+    p.add_argument("--part", choices=("choose", "report"), help="use only half of the dartscribe photos: one half to choose between models, the other for the numbers we publish")
     p.add_argument("--max", type=int, default=100000, help="photos per source")
     p.add_argument("--given-board", action="store_true", help="use the labelled board position, to test dart finding alone")
     p.add_argument("--no-numbers", action="store_true", help="pretend no number on the board can be read")
@@ -113,7 +115,8 @@ def main():
     p.add_argument("--out")
     a = p.parse_args()
     items = [d for d in real.deepdarts(a.deepdarts, a.labels) if d["split"] == a.split] if a.deepdarts else []
-    items += real.dartscribe(a.dartscribe, a.cache) if a.dartscribe else []
+    ds = real.dartscribe(a.dartscribe, a.cache) if a.dartscribe else []
+    items += [d for d in ds if not a.part or (zlib.crc32(os.path.basename(d["file"]).encode()) % 2 == 0) == (a.part == "choose")]
     for s in a.synth:
         items += [dict(d, src=s.rstrip("/").split("/")[-1]) for d in real.synthetic(s)[-400:]]
     by = {}

@@ -7,3 +7,10 @@ data/
 .venv/
 *.log
 .wrangler/
+.gradle/
+android/build/
+android/*/build/
+local.properties
+.kotlin/
+*.apk
+*.aab

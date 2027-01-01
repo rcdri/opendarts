@@ -24,7 +24,7 @@ def main():
         c = dict(c)
         im, lab = sim.render(c.pop("seed"), make_texture(9000 + k), hand_prob=0, spp=5, size_cap=900, **c)
         f = f"scene{k}.jpg"
-        cv2.imwrite(f"{a.out}/{f}", im[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 92])
+        cv2.imwrite(f"{a.out}/{f}", im[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 92, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
         r = P(cv2.imread(f"{a.out}/{f}"))
         out.append(dict(file=f, H=lab["H"].ravel().tolist(), truth=lab["tips"].tolist(), found=r is not None, mm=r["mm"].tolist() if r else [], conf=r["conf"].tolist() if r else [], got=r["H"].ravel().tolist() if r else None))
         print(f, "truth", lab["tips"].round(1).tolist(), "got", np.round(out[-1]["mm"], 1).tolist())

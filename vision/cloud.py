@@ -25,6 +25,9 @@ code = dict(local_path=HERE, remote_path="/vision", ignore=["**/*.so", "**/__pyc
 draw = base.apt_install("g++", *FONTS).pip_install("numpy", "opencv-python-headless", "pillow").add_local_dir(**code)
 learn = base.pip_install("torch", "numpy", "opencv-python-headless", "pillow", "pandas").add_local_dir(**code)
 
+# CARD=H100 CORES=48 modal run ... trains on a faster card, which also needs more processors to keep it fed
+CARD, CORES = os.environ.get("CARD", "A10"), int(os.environ.get("CORES", 24))
+
 SETS = {
     "synth": dict(n=80000, args=["--seed", "11"]),
     "steep": dict(n=30000, args=["--seed", "12", "--min-tilt", "50", "--max-tilt", "80"]),
@@ -50,7 +53,7 @@ def shard(name: str, k: int):
     return out
 
 
-@app.function(image=learn, volumes={"/vol": vol}, gpu=["A10", "L40S"], cpu=24, memory=65536, timeout=2 * 3600)
+@app.function(image=learn, volumes={"/vol": vol}, gpu=CARD, cpu=CORES, memory=CORES * 2048, timeout=2 * 3600)
 def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, real_share: float, ramp: int, size: int, width: str):
     files = sorted(f for f in os.listdir("/vol/data") if f.endswith(".tar") and (real_share or f != "deepdarts.tar"))
 
@@ -64,7 +67,7 @@ def fit(task: str, minutes: float, run: str, init: str, batch: int, lr: float, r
     sets = [x for f in files if f != "deepdarts.tar" for x in ("--synth", f"/tmp/d/{f[:-4]}/{f.split('-')[0]}")]
     real = ["--deepdarts", "/tmp/d/deepdarts/deepdarts", "--labels", "/tmp/d/deepdarts/labels.pkl", "--real-share", str(real_share)] if real_share and os.path.exists("/tmp/d/deepdarts") else []
     sh(sys.executable, "-u", "-m", "opendarts_vision.train", task, "--out", f"/vol/runs/{run}/{task}", *sets, *real, *(["--init", f"/vol/runs/{init}/{task}/last.pt"] if init else []),
-       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--size", str(size), *(["--width", width] if width else []), "--workers", "38", "--threads", "3")
+       "--minutes", str(minutes), "--batch", str(batch), "--lr", str(lr), "--ramp", str(ramp), "--size", str(size), *(["--width", width] if width else []), "--workers", str(os.cpu_count() * 3 // 2), "--threads", "3")
     vol.commit()
 
 

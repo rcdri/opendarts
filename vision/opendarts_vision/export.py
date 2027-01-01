@@ -6,11 +6,10 @@ import json
 import os
 import struct
 
-import numpy as np
 import torch
 from torch import fx, nn
 
-from .nets import BoardNet, NumberNet, TipNet, fuse, read_net
+from .nets import BoardNet, NumberNet, TipNet, fuse, read_net, to_bytes
 
 
 def lower(model, shape):
@@ -38,9 +37,7 @@ def lower(model, shape):
             val[nd] = 0
         elif nd.op == "call_module" and isinstance(mods[t], nn.Conv2d):
             m = mods[t]
-            w = m.weight.detach().numpy()
-            sc = np.maximum(np.abs(w).reshape(len(w), -1).max(1), 1e-8) / 127
-            q = np.clip(np.round(w / sc[:, None, None, None]), -127, 127).astype(np.int8)
+            q, sc = (v.numpy() for v in to_bytes(m.weight.detach()))
             o = new()
             ops.append(dict(op="conv", a=val[nd.args[0]], o=o, ci=m.in_channels, co=m.out_channels, k=m.kernel_size[0], s=m.stride[0], p=m.padding[0], g=m.groups, relu=0, w=put(q), sc=put(sc.astype("<f4")), b=put(m.bias.detach().numpy().astype("<f4"))))
             val[nd] = o

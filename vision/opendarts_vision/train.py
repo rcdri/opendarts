@@ -93,6 +93,8 @@ def main():
     dec = [q for q in net.parameters() if q.ndim > 1]
     opt = torch.optim.AdamW([dict(params=dec, weight_decay=.02), dict(params=[q for q in net.parameters() if q.ndim <= 1], weight_decay=0)], lr=a.lr)
     dl = DataLoader(ds, a.batch, num_workers=a.workers, prefetch_factor=4, shuffle=False, pin_memory=a.device != "cpu")
+    pairs = list(zip(ema.state_dict().values(), net.state_dict().values()))
+    slow, now = zip(*[q for q in pairs if q[0].dtype.is_floating_point])
     t0, k, avg = time.time(), 0, {}
     print(json.dumps(dict(items=len(items), real=len(rl))), flush=True)
     for b in dl:
@@ -115,8 +117,10 @@ def main():
         k += 1
         e = min(.998, (1 + k) / (20 + k))
         with torch.no_grad():
-            for u, v in zip(ema.state_dict().values(), net.state_dict().values()):
-                u.lerp_(v, 1 - e) if u.dtype.is_floating_point else u.copy_(v)
+            torch._foreach_lerp_(slow, now, 1 - e)
+            for u, v in pairs:
+                if not u.dtype.is_floating_point:
+                    u.copy_(v)
         for n, v in dict(m, loss=l.item()).items():
             avg[n] = v if n not in avg else avg[n] * .98 + v * .02
         if k % 200 == 0:
